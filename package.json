@@ -1,0 +1,18 @@
+{
+  "name": "crypto-casino-bot",
+  "version": "1.0.0",
+  "description": "A Discord casino bot that uses fake (play-money) crypto coins.",
+  "type": "module",
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js"
+  },
+  "engines": {
+    "node": ">=18.17"
+  },
+  "dependencies": {
+    "@napi-rs/canvas": "^1.2.1",
+    "discord.js": "^14.19.0",
+    "dotenv": "^16.4.5"
+  }
+}
