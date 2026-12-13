@@ -13,6 +13,9 @@ import { COLORS, makeEmbed, fmtUsd, bar, iconEmoji, iconImage, discordTime, scal
 import { AttachmentBuilder } from 'discord.js';
 import { renderRanks, clearRanksChart } from './rankschart.js';
 import { renderProgress, renderRankUp } from './progresschart.js';
+import { renderStats } from './statschart.js';
+import { lifetime, dayStreakOf, bestMultOf } from './history.js';
+import { walletUsd } from './usernames.js';
 
 const M = 1_000_000;
 // `won` = the duel winnings needed for each rank. Bronze 2/1 can also be reached by `wagered`.
@@ -474,54 +477,56 @@ export const progressCommand = {
 const GAME_NAMES = { duel: '🎲 Dice', cf_duel: '🪙 Coinflip', rps_duel: '✊ RPS', bj_duel: '🃏 Blackjack', c4_duel: '🔴 Connect 4', b4b_duel: '⚔️ B4B', blacktea: '🍵 Black Tea' };
 
 export const statsCommand = {
-  name: 'stats', aliases: ['duelstats', 'rankstats', 'record'], category: 'games',
-  usage: 'stats [@user|userID]', description: 'Ranked stats: rank, wins, losses, win rate, streaks and more',
+  name: 'stats', aliases: ['duelstats', 'rankstats', 'record', 'mystats'], category: 'games',
+  usage: 'stats [@user|userID]', description: 'Your stats: rank progress, profit, balance, rounds, streak and records',
   async run(ctx) {
     const target = ctx.args[0] ? await ctx.resolveUser(ctx.args[0]) : ctx.user;
     if (!target) return ctx.fail("I couldn't find that user.");
     const u = ctx.store.peek(target.id);
     const r = u?.ranked;
     const se = season(ctx.store);
-    const past = (u?.seasons ?? []).slice(-3).reverse();
-    const pastLine = past.length ? past.map((x) => `${seasonName(x.season)} · ${rankEmoji(findRank(x.rank))} ${x.rank} · ${short(x.reward)}`).join('\n') : null;
-    if (!r?.matches) {
-      return ctx.reply({
-        embeds: [makeEmbed({
-          user: target, title: `Ranked stats · ${seasonName(se.n)}`, color: UNRANKED.color,
-          description: `${UNRANKED.emoji} **Unranked** · no duels this season yet.\nOne duel gets you ${rankEmoji(RANKS[0])} **Bronze 3**.${pastLine ? `\n\n**Past seasons**\n${pastLine}` : ''}`,
-        })],
-        allowedMentions: { parse: [] },
-      });
+    const ranked = !!r?.matches;
+    const i = ranked ? rankIndex(r) : -1;
+    const rank = ranked ? RANKS[i] : null;
+    const next = ranked ? RANKS[i + 1] ?? null : RANKS[0];
+    let progress = 0, need;
+    if (!ranked) need = `Play your first duel to get ranked ${RANKS[0].name}`;
+    else if (!next) { progress = 1; need = 'Top rank'; }
+    else {
+      progress = Math.max(0, Math.min(1, nextStep(r).progress));
+      const byWon = Math.max(0, next.won - r.won);
+      need = next.wagered != null ? `${shortUsd(Math.max(0, next.wagered - r.wagered))} wagered or ${shortUsd(byWon)} won in duels to ${next.name}` : `${shortUsd(byWon)} won in duels to ${next.name}`;
     }
-    const rank = RANKS[rankIndex(r)];
-    const next = RANKS[rankIndex(r) + 1];
-    const draws = Math.max(0, r.matches - r.wins - r.losses);
-    const rate = r.wins + r.losses ? Math.round((r.wins / (r.wins + r.losses)) * 100) : 0;
-    const streak = r.streak ?? 0;
-    const streakText = streak > 0 ? `🔥 ${streak} win${streak === 1 ? '' : 's'}` : streak < 0 ? `🧊 ${-streak} loss${streak === -1 ? '' : 'es'}` : '—';
-    const step = nextStep(r);
-    const games = Object.entries(r.games ?? {}).sort((a, b) => (b[1].w + b[1].l + b[1].d) - (a[1].w + a[1].l + a[1].d))
-      .map(([g, x]) => `${GAME_NAMES[g] ?? g} · **${x.w}**W ${x.l}L${x.d ? ` ${x.d}D` : ''}`);
-    const e = makeEmbed({
-      user: target, title: `Ranked stats · ${seasonName(se.n)}`, color: rank.color, thumbnail: rankImage(rank) ?? undefined,
-      description: [
-        `${rankEmoji(rank)} **${rank.name}**${next ? ` · ${Math.floor(Math.max(0, Math.min(1, step.progress)) * 100)}% to ${rankEmoji(next)} ${next.name}` : ' · top rank'}`,
-        next ? `\`${bar(Math.max(0, Math.min(1, step.progress)), 14)}\`` : null,
-      ].filter((l) => l != null).join('\n'),
-    }).addFields(
-      { name: 'Record', value: `**${r.wins}**W · **${r.losses}**L${draws ? ` · ${draws}D` : ''}`, inline: true },
-      { name: 'Win rate', value: `**${rate}%**`, inline: true },
-      { name: 'Duels', value: `**${r.matches}**`, inline: true },
-      { name: 'Money won', value: fmtUsd(r.won), inline: true },
-      { name: 'Money lost', value: fmtUsd(r.lost ?? 0), inline: true },
-      { name: 'Wagered', value: fmtUsd(r.wagered), inline: true },
-      { name: 'Streak', value: streakText, inline: true },
-      { name: 'Best streak', value: r.bestStreak ? `${r.bestStreak} win${r.bestStreak === 1 ? '' : 's'}` : '—', inline: true },
-      { name: 'Biggest win', value: r.biggestWin ? fmtUsd(r.biggestWin) : '—', inline: true },
-      ...(games.length ? [{ name: 'By game', value: games.join('\n') }] : []),
-      { name: 'Season reward', value: `${fmtUsd(rank.reward)} USDT · ends ${discordTime(se.end, 'R')}` },
-      ...(pastLine ? [{ name: 'Past seasons', value: pastLine }] : []),
-    );
-    return ctx.reply({ embeds: [e], allowedMentions: { parse: [] } });
+    const lt = u ? lifetime(u) : { net: 0, bets: 0, best: 0 };
+    const png = await renderStats({
+      name: target.globalName ?? target.displayName ?? target.username ?? 'player',
+      avatar: target.displayAvatarURL?.({ extension: 'png', size: 128 }),
+      subtitle: `${seasonName(se.n)} · ends in ${Math.max(0, Math.ceil((se.end - Date.now()) / 86_400_000))} days`,
+      rank, next, progress, need,
+      balance: walletUsd(ctx.store, ctx.market, target.id),
+      net: lt.net, rounds: lt.bets, streak: u ? dayStreakOf(u) : 0,
+      best: lt.best, bestMult: u ? bestMultOf(u) : 0,
+    });
+    // ranked details under the picture
+    const lines = [];
+    if (ranked) {
+      const draws = Math.max(0, r.matches - r.wins - r.losses);
+      const rate = r.wins + r.losses ? Math.round((r.wins / (r.wins + r.losses)) * 100) : 0;
+      const streak = r.streak ?? 0;
+      lines.push(`${rankEmoji(rank)} **${rank.name}** · Duels **${r.wins}**W ${r.losses}L${draws ? ` ${draws}D` : ''} (${rate}%)${streak > 0 ? ` · 🔥 ${streak} win streak` : streak < 0 ? ` · 🧊 ${-streak} losses` : ''}`);
+      lines.push(`Season reward **${fmtUsd(rank.reward)}** · ends ${discordTime(se.end, 'R')}`);
+    } else lines.push(`${UNRANKED.emoji} **Unranked** this season · one duel gets you ${rankEmoji(RANKS[0])} **${RANKS[0].name}**`);
+    const e = makeEmbed({ user: target, color: (rank ?? UNRANKED).color, description: lines.join('\n') });
+    if (!png) {
+      e.addFields(
+        { name: 'Balance', value: fmtUsd(walletUsd(ctx.store, ctx.market, target.id)), inline: true },
+        { name: 'Profit', value: fmtUsd(lt.net), inline: true },
+        { name: 'Rounds', value: String(lt.bets), inline: true },
+      );
+      return ctx.reply({ embeds: [e], allowedMentions: { parse: [] } });
+    }
+    e.setImage('attachment://stats.png');
+    return ctx.reply({ embeds: [e], files: [new AttachmentBuilder(png, { name: 'stats.png' })], allowedMentions: { parse: [] } });
   },
 };
+

@@ -29,7 +29,13 @@ const hexToRgba = (hex, a) => {
  * @param {{mult:number, usd:string}|null} o.result  null while spinning
  * @returns {Buffer|null}
  */
-export function renderWheel({ segs, rotation, result }) {
+export function renderWheel(o) {
+  const c = drawWheelPic(o);
+  return c ? c.toBuffer('image/png') : null;
+}
+
+/** Same picture as a canvas (for GIF frames). */
+export function drawWheelPic({ segs, rotation, result }) {
   if (!canvas) return null;
   const c = canvas.createCanvas(W, H);
   const ctx = c.getContext('2d');
@@ -141,7 +147,33 @@ export function renderWheel({ segs, rotation, result }) {
     x += widths[k] + 10;
   });
 
-  return c.toBuffer('image/png');
+  return c;
+}
+
+// ── Live "video": the spin as a GIF ──
+import { makePalette, encodeGif } from './gif.js';
+/**
+ * A GIF of the wheel spinning several turns and slowing down onto `finalRot` (the result under the pointer).
+ * Only the wheel is re-sent after the first frame. Plays once. Returns { gif, ms }.
+ */
+export function renderWheelClip({ segs, finalRot, turns = 3.2, ms = 3300, fps = 15, scale = 0.7 }) {
+  if (!canvas) return null;
+  const GW = Math.round(W * scale), GH = Math.round(H * scale);
+  const small = canvas.createCanvas(GW, GH);
+  const g = small.getContext('2d');
+  const start = finalRot + Math.PI * 2 * turns;
+  const count = Math.round((ms / 1000) * fps);
+  const frames = [];
+  for (let k = 0; k <= count; k++) {
+    const t = k / count, ease = 1 - (1 - t) ** 3; // fast, then slowing to a stop
+    g.drawImage(drawWheelPic({ segs, rotation: start + (finalRot - start) * ease, result: null }), 0, 0, GW, GH);
+    frames.push(new Uint8ClampedArray(g.getImageData(0, 0, GW, GH).data));
+  }
+  for (let k = 0; k < Math.round(fps * 0.3); k++) frames.push(frames[frames.length - 1]); // settle
+  const r = R_RING + 4;
+  const rect = { x: (CX - r) * scale, y: (CY - r) * scale, w: 2 * r * scale, h: 2 * r * scale };
+  const palette = makePalette(frames[Math.floor(frames.length / 2)]);
+  return { gif: encodeGif(GW, GH, frames, 1000 / fps, palette, rect), ms: (frames.length * 1000) / fps };
 }
 
 /** Rotation that puts segment `k` under the pointer, nudged a little so it doesn't always land dead centre. */

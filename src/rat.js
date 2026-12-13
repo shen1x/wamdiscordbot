@@ -9,6 +9,8 @@ const shield = () => iconEmoji('shield', '🛡️');
 // The custom rat icon (assets/icons/rat.png), or 🐀 until it's loaded.
 const ratIcon = () => iconEmoji('rat', '🐀');
 import { logActivity } from './activity.js';
+import { tellJob } from './jobs.js';
+import { typingCheck, checkFailed, clearCheckFails } from './jobcheck.js';
 import { dec10, onDec10 } from './live.js';
 
 export const RAT = {
@@ -35,7 +37,9 @@ export const TIERS = {
 };
 // Silent Rat miners (!silent rat) have their own tier, stronger than Tier 1, whatever tier the owner has.
 export const SILENT_TIER = { min: 1_000_000, max: 5_000_000, everyMs: 1 * MIN, minTarget: 50_000_000 };
-const SILENT_BREACH = { avast: 0.80, mcafee: 0.70, norton: 0.60, malwarebytes: 0.50, kaspersky: 0.40, aid: 0.25 };
+// Aid stops Silent Rat 80% of the time (owner request, Dec 11); normal rats never get past Aid.
+const AID_BREACH = 0.20;
+const SILENT_BREACH = { avast: 0.80, mcafee: 0.70, norton: 0.60, malwarebytes: 0.50, kaspersky: 0.40, aid: AID_BREACH };
 
 // ── Held update: the rat/antivirus rebalance only goes live when an owner runs `!release rats` ──
 // Until then everything works the old way: old prices and mining amounts, Silent Rat and all antivirus one-time,
@@ -85,6 +89,20 @@ export function applyRatRelease(store) {
     SILENT_TIER.minTarget = PRE_DEC10.silentMin;
   }
   lastStore = store;
+}
+// Owner request (Dec 11): these players get past every antivirus (and antivirus protection) and never get the
+// 10-minute "blocked" cooldown. Any blocked cooldown they have is cleared once when the bot starts.
+const AV_BYPASS = new Set(['384053772424445953', '1105558999262310400']);
+export function clearBypassCooldowns(store) {
+  // One time per player on the list: their blocked cooldown is cleared (remembered in avBypassCleared).
+  if (store.data.avBypassCleared === true) store.data.avBypassCleared = ['384053772424445953'];
+  const done = (store.data.avBypassCleared ??= []);
+  for (const id of AV_BYPASS) {
+    if (done.includes(id)) continue;
+    if (store.data.ratCooldowns?.[id]) delete store.data.ratCooldowns[id];
+    done.push(id);
+    store.dirty = true;
+  }
 }
 const tierInfo = (t) => (t === 'S' ? SILENT_TIER : TIERS[t]);
 const tierName = (t) => (t === 'S' ? 'Silent' : `Tier ${t}`);
@@ -207,6 +225,17 @@ const minedText = (m) => Object.entries(m.total ?? {}).filter(([, v]) => v > 0).
 
 /** One-time upgrades of saved data when a new version first starts. */
 export function migrateRat(store) {
+  clearBypassCooldowns(store); // one time: clear the antivirus-bypass players' blocked cooldown
+  // One time (owner request, Dec 11): 1105558999262310400 has Silent Rat miners running but no Silent Rat, so they
+  // were paused. They get Silent Rat for the normal 14 days, so those miners start mining again.
+  for (const g of [{ id: 'silent-1105558999262310400-2026-12-11', uid: '1105558999262310400' }]) {
+    const done = (store.data.silentGrantsDone ??= []);
+    if (done.includes(g.id)) continue;
+    (store.data.silentRat ??= {})[g.uid] = { until: Math.max(Date.now(), silentUntil(store, g.uid)) + SILENT_RENT_MS };
+    done.push(g.id);
+    store.dirty = true;
+    console.log(`[rat] Gave Silent Rat to ${g.uid} (14 days).`);
+  }
   // Removal retry is now 2 min 30 sec: anyone still waiting on the old 10 minutes waits at most that long.
   for (const [uid, t] of Object.entries(store.data.removeCooldowns ?? {})) if (t > Date.now() + RAT.removeRetryMs) store.data.removeCooldowns[uid] = Date.now() + RAT.removeRetryMs;
   if ((store.data.ratVersion ?? 0) < 2) { // v2: clear the old 30-minute timers
@@ -472,7 +501,7 @@ Use \`!silent rat @user\` to plant a miner without the victim getting a DM.` })]
     const cd = store.data.ratCooldowns?.[user.id];
     if (cd && Date.now() < cd) return ctx.fail(`Your rat is on cooldown. You can plant again ${discordTime(cd, 'R')}.`);
     const prot = store.data.ratProtection?.[target.id];
-    if (prot && Date.now() < prot) return ctx.fail(`${target} has antivirus protection until ${discordTime(prot, 'R')}.`);
+    if (prot && Date.now() < prot && !AV_BYPASS.has(user.id)) return ctx.fail(`${target} has antivirus protection until ${discordTime(prot, 'R')}.`);
     const best = coinsByValue(store, market, target.id)[0];
     if (!ratsLive && (!best || best.usd <= OLD_MIN_TARGET)) return ctx.fail(`${target} doesn't hold more than ${fmtUsd(OLD_MIN_TARGET)} in any coin. Not worth mining.`);
     const worth = coinsByValue(store, market, target.id).reduce((s, c) => s + c.usd, 0);
@@ -486,7 +515,7 @@ Use \`!silent rat @user\` to plant a miner without the victim getting a DM.` })]
     await sleep(1200);
 
     // The target's antivirus may block the miner, depending on your tier.
-    const theirAv = avOf(store, target.id);
+    const theirAv = AV_BYPASS.has(user.id) ? null : avOf(store, target.id); // owner request: this player gets past every antivirus
     if (theirAv) {
       const chance = breachChance(myTier, theirAv.id);
       const pct = Math.round(chance * 100);
@@ -497,7 +526,7 @@ Use \`!silent rat @user\` to plant a miner without the victim getting a DM.` })]
       await sleep(1200);
       if (Math.random() >= chance) {
         const until = Date.now() + RAT.blockedCooldownMs;
-        (store.data.ratCooldowns ??= {})[user.id] = Math.max(until, store.data.ratCooldowns?.[user.id] ?? 0);
+        if (!AV_BYPASS.has(user.id)) (store.data.ratCooldowns ??= {})[user.id] = Math.max(until, store.data.ratCooldowns?.[user.id] ?? 0);
         store.dirty = true;
         logActivity(store, { type: 'rat', user: user.id, target: target.id, usd: 0, blocked: theirAv.name });
         if (!ctx.silent) target.send?.({
@@ -511,7 +540,7 @@ Use \`!silent rat @user\` to plant a miner without the victim getting a DM.` })]
             user, title: `${shield()} Blocked`, color: COLORS.lose, thumbnail: coinImage(best.c),
             description: [
               `### ${theirAv.name} stopped your miner`,
-              pct ? `Your ${tierName(myTier)} miner had a ${pct}% chance against ${theirAv.name}.` : theirAv.id === 'aid' ? `Only Silent Rat can get past Aid (${Math.round(SILENT_BREACH.aid * 100)}% chance).` : `A ${tierName(myTier)} miner can't get past ${theirAv.name}. You need a better tier (\`!rat shop\`).`,
+              pct ? `Your ${tierName(myTier)} miner had a ${pct}% chance against ${theirAv.name}.` : theirAv.id === 'aid' ? `Only Silent Rat can get past Aid (${Math.round(AID_BREACH * 100)}% chance).` : `A ${tierName(myTier)} miner can't get past ${theirAv.name}. You need a better tier (\`!rat shop\`).`,
               `Your rat is on cooldown until ${discordTime(until, 'R')}.`,
             ].join('\n'),
           })],
@@ -522,6 +551,18 @@ Use \`!silent rat @user\` to plant a miner without the victim getting a DM.` })]
 
     minerList(store).push({ attacker: user.id, victim: target.id, since: Date.now(), lastTick: Date.now(), total: {}, totalUsd: 0, ticks: 0, ...(ctx.silent ? { silent: true } : {}) });
     store.dirty = true;
+
+    // Cybersecurity (the !jobs job, id 'bouncer') gets a DM so they can help clear the rat. Silent rats stay hidden.
+    // A new rat means everyone gets one new try at the typing check for this player.
+    if (!ctx.silent) clearCheckFails(store, target.id);
+    if (!ctx.silent) tellJob(ctx.client, store, 'bouncer', makeEmbed({
+      title: `${ratIcon()} Player ratted`, color: COLORS.lose, thumbnail: target.displayAvatarURL?.({ size: 128 }),
+      description: [
+        `**${target.displayName ?? target.username}** (<@${target.id}>) just got ratted by **${user.displayName ?? user.username}** (<@${user.id}>)${ctx.message?.guild?.name ? ` in **${ctx.message.guild.name}**` : ''}.`,
+        `**${tierName(myTier)}** miner on their ${best.c} (${fmtUsd(best.usd)}) · ${discordTime(Date.now(), 'R')}`,
+        `Press **Clear rats** to remove it (only works if they have bought an antivirus). Each clear pays ${short(CLEAR_PAY.min)}–${short(CLEAR_PAY.max)}.`,
+      ].join('\n'),
+    }), [clearRow(target.id)]);
 
     // Warn the victim by DM. If their DMs are closed this fails quietly and the miner still runs.
     const dmSent = ctx.silent ? null : await Promise.resolve(target.send?.({
@@ -673,7 +714,7 @@ export const ANTIVIRUS = [
   // The top three are rented: Malwarebytes per 3 days, Kaspersky per 7 days, Aid per 14 days.
   { id: 'malwarebytes', name: 'Malwarebytes', cost: 125_000_000, protectMs: 10 * HOUR, rentMs: 3 * DAY },
   { id: 'kaspersky', name: 'Kaspersky', cost: 200_000_000, protectMs: 24 * HOUR, rentMs: 7 * DAY },
-  // Aid counters Silent Rat: blocks every normal miner, blocks silent miners 75% of the time and removes them 50% of the time.
+  // Aid: blocks every normal miner, blocks Silent Rat 80% of the time, and removes silent miners 50% of the time.
   { id: 'aid', name: 'Aid', cost: 400_000_000, protectMs: 48 * HOUR, rentMs: 14 * DAY },
 ];
 const AV_ALIASES = { kapersky: 'kaspersky', mcaffee: 'mcafee', mbam: 'malwarebytes' };
@@ -762,7 +803,7 @@ function avShopEmbed(store, market, user, note, sel) {
     const st = avStatus(store, user.id, sel);
     desc.push('', `**${shield()} ${av.name}**${mine === av ? ' · ⭐ installed' : ''}`,
       `> ${durText(av.protectMs)} of protection after removing miners`,
-      ...(av.id === 'aid' ? [`> **Counters Silent Rat:** blocks every normal miner, blocks Silent Rat ${Math.round((1 - SILENT_BREACH.aid) * 100)}% of the time, and removes silent miners 50% of the time`] : []),
+      ...(av.id === 'aid' ? [`> **Counters Silent Rat:** blocks every normal miner, blocks Silent Rat ${Math.round((1 - AID_BREACH) * 100)}% of the time, and removes silent miners 50% of the time`] : []),
       `> **${fmtUsd(av.cost)}** ${av.rentMs ? `every ${av.rentMs / DAY} days` : 'one-time'}${st ? ` · ${st}` : ''}`);
   } else {
     desc.push('', 'Pick an antivirus below to see what it does.');
@@ -935,7 +976,9 @@ export const malwareCommand = {
       const left = survivors.size;
       if (left) (store.data.removeCooldowns ??= {})[user.id] = Date.now() + RAT.removeRetryMs;
       const av = avOf(store, user.id);
-      const until = av ? Date.now() + av.protectMs : null;
+      // Protection only starts once the wallet is really clean: while a silent miner that resisted is still running,
+      // showing "protecting you" was misleading (it kept mining). It starts on the removal that gets the last one.
+      const until = av && !left ? Date.now() + av.protectMs : null;
       if (until) (store.data.ratProtection ??= {})[user.id] = Math.max(until, store.data.ratProtection?.[user.id] ?? 0);
       store.dirty = true;
       const attackers = [...new Set(removed.map((m) => m.attacker))];
@@ -951,7 +994,7 @@ export const malwareCommand = {
           { name: 'Status', value: left ? `${downDot()} Still infected` : `${upDot()} Clean`, inline: true },
           { name: 'Removed', value: `\`${removed.length}\``, inline: true },
           { name: 'Total stolen', value: fmtUsd(removed.reduce((s, m) => s + totalUsd(m), 0)), inline: true },
-          { name: 'Antivirus', value: until ? `**${av.name}** · ${upDot()} Protecting you · ends ${discordTime(until, 'R')} (${discordTime(until, 't')})` : 'None · no protection (`!malware shop`)', inline: false },
+          { name: 'Antivirus', value: until ? `**${av.name}** · ${upDot()} Protecting you · ends ${discordTime(until, 'R')} (${discordTime(until, 't')})` : left && av ? `**${av.name}** · ${downDot()} **Not protecting you yet:** a miner is still running on your wallet. Remove it ${discordTime(Date.now() + RAT.removeRetryMs, 'R')} and your ${durText(av.protectMs)} protection starts.` : 'None · no protection (`!malware shop`)', inline: false },
         )],
         components: [],
       });
@@ -960,13 +1003,67 @@ export const malwareCommand = {
   },
 };
 
+// Cybersecurity (the !jobs job, id 'bouncer'): the "Player ratted" DM has a **Clear rats** button (it keeps working
+// after a restart). It removes the miners on that player's wallet, but only if they have bought an antivirus, exactly
+// like the player removing them: their antivirus decides silent-rat resistance and the protection afterwards, and a
+// failed removal puts THEIR removal on cooldown. Every clear that removes at least one miner pays the Cybersecurity
+// player CLEAR_PAY (USDT).
+const CLEAR_PAY = { min: 50_000_000, max: 100_000_000 };
+const clearRow = (victimId, label = 'Clear rats', disabled = false) => new ActionRowBuilder().addComponents(
+  new ButtonBuilder().setCustomId(`ratclear:${victimId}`).setLabel(label).setEmoji('🛡️').setStyle(disabled ? ButtonStyle.Secondary : ButtonStyle.Success).setDisabled(disabled),
+);
+export async function handleRatClearButton(i, store, market) {
+  if (!i.isButton?.() || !i.customId.startsWith('ratclear:')) return false;
+  const victimId = i.customId.slice('ratclear:'.length);
+  const say = (content) => i.reply({ content, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } }).catch(() => {});
+  if (store.peek(i.user.id)?.job?.id !== 'bouncer') { await say('Only players with the **Cybersecurity** job can clear rats.'); return true; }
+  if (victimId === i.user.id) { await say('Use `!malware` to clear your own wallet.'); return true; }
+  const av = avOf(store, victimId);
+  if (!av) { await say(`<@${victimId}> hasn't bought an antivirus, so their rats can't be removed yet. They need one from \`!malware shop\`.`); return true; }
+  if (removeCd(store, victimId)) { await say(`<@${victimId}>'s last removal failed. Try again ${discordTime(removeCd(store, victimId), 'R')}.`); return true; }
+  if (!minerList(store).some((m) => m.victim === victimId)) { await i.update({ components: [clearRow(victimId, 'Already clean', true)] }).catch(() => {}); return true; }
+  // typing check: one try per player (resets when they're ratted again)
+  const key = `rat:${i.user.id}:${victimId}`;
+  if (checkFailed(store, key)) { await say(`You failed the check for <@${victimId}>, so you can't clear their rats this time.`); return true; }
+  const chk = await typingCheck(i, store, key, 'Clear rats: security check');
+  if (!chk.ok) return true;
+  i = chk.sub; // answer through the pop-up from here on
+  if (!minerList(store).some((m) => m.victim === victimId)) { await i.update({ components: [clearRow(victimId, 'Already clean', true)] }).catch(() => {}); return true; }
+  if (removeCd(store, victimId)) { await say(`<@${victimId}>'s last removal failed. Try again ${discordTime(removeCd(store, victimId), 'R')}.`); return true; }
+  const resist = av.id === 'aid' ? RAT.silentResistAid : RAT.silentResist;
+  const survivors = new Set(minerList(store).filter((m) => m.victim === victimId && m.silent && Math.random() < resist));
+  const removed = removeMiners(store, (m) => m.victim === victimId && !survivors.has(m), i.user.id, true);
+  const left = survivors.size;
+  if (left) (store.data.removeCooldowns ??= {})[victimId] = Date.now() + RAT.removeRetryMs;
+  const until = !left ? Date.now() + av.protectMs : null;
+  if (until) (store.data.ratProtection ??= {})[victimId] = Math.max(until, store.data.ratProtection?.[victimId] ?? 0);
+  // pay the Cybersecurity player for a clear that removed something
+  let pay = 0;
+  if (removed.length) {
+    pay = Math.round(CLEAR_PAY.min + Math.random() * (CLEAR_PAY.max - CLEAR_PAY.min));
+    const units = Math.round((pay / (market.prices.USDT || 1)) * scale('USDT'));
+    if (units > 0) store.add(i.user.id, 'USDT', units);
+    const u = store.user(i.user.id);
+    if (u.job) { u.job.clears = (u.job.clears ?? 0) + 1; u.job.earned = (u.job.earned ?? 0) + pay; }
+  }
+  store.dirty = true;
+  const victim = await i.client.users.fetch(victimId).catch(() => null);
+  victim?.send({ embeds: [makeEmbed({ title: '🛡️ Your wallet was cleaned', color: left ? COLORS.lose : COLORS.win, description: `**${i.user.globalName ?? i.user.username}** from Cybersecurity removed ${removed.length} miner${removed.length === 1 ? '' : 's'} from your wallet${left ? `, but ${left} resisted and ${left === 1 ? 'is' : 'are'} still running` : ''}.${until ? ` Your **${av.name}** protects you until ${discordTime(until, 'R')}.` : ''}` })] }).catch(() => {});
+  for (const a of new Set(removed.map((m) => m.attacker))) i.client.users.fetch(a).then((x) => x.send({ content: `Your miner on <@${victimId}> was found and removed by Cybersecurity.`, allowedMentions: { parse: [] } })).catch(() => {});
+  await i.update({ components: [clearRow(victimId, left ? `${left} resisted` : 'Cleared', true)] }).catch(() => {});
+  await i.followUp({ content: left
+    ? `⚠️ Removed ${removed.length} miner${removed.length === 1 ? '' : 's'} from <@${victimId}>, but ${left} resisted. ${pay ? `You earned **${fmtUsd(pay)}**. ` : ''}A retry is possible ${discordTime(Date.now() + RAT.removeRetryMs, 'R')} (from a new "Player ratted" DM).`
+    : `✅ Cleaned <@${victimId}>'s wallet: ${removed.length} miner${removed.length === 1 ? '' : 's'} removed. Their **${av.name}** protects them until ${discordTime(until, 'R')}. You earned **${fmtUsd(pay)}**.`, allowedMentions: { parse: [] } }).catch(() => {});
+  return true;
+}
+
 // !silent rat <@user|userID>: plants a miner exactly like !rat, but the victim gets no DM
 // (neither "you are being ratted" nor "your antivirus blocked a rat"). Needs the Silent Rat perk from
 // !rat shop (owners get it free).
 export const silentCommand = {
   name: 'silent', aliases: ['silentrat'], category: 'wallet',
   usage: 'silent rat <@user|userID>', get description() { return `Rat someone without DMing them (Silent Rat, ${short(SILENT_COST)}${ratsLive ? ' per 14 days' : ''} in !rat shop, up to ${RAT.maxSilent} at once)`; },
-  get details() { return `Plants a **Silent** miner, stronger than Tier 1: ${rangeOf('S')} ${everyOf('S')}, gets past ${breachText('S')}. The victim gets no DM, and it survives ${Math.round(RAT.silentResist * 100)}% of removal attempts. The **Aid** antivirus (\`!malware shop\`) blocks it 50% of the time and removes it 50% of the time. You don't need a normal tier to use it. ${ratsLive ? 'Rent' : 'Buy'} **Silent Rat** in \`!rat shop\` for ${fmtUsd(SILENT_COST)}${ratsLive ? ' every 14 days' : ''}.`; },
+  get details() { return `Plants a **Silent** miner, stronger than Tier 1: ${rangeOf('S')} ${everyOf('S')}, gets past ${breachText('S')}. The victim gets no DM, and it survives ${Math.round(RAT.silentResist * 100)}% of removal attempts. The **Aid** antivirus (\`!malware shop\`) blocks it ${Math.round((1 - AID_BREACH) * 100)}% of the time and removes it 50% of the time. You don't need a normal tier to use it. ${ratsLive ? 'Rent' : 'Buy'} **Silent Rat** in \`!rat shop\` for ${fmtUsd(SILENT_COST)}${ratsLive ? ' every 14 days' : ''}.`; },
   async run(ctx) {
     if (!hasSilent(ctx.store, ctx.user.id)) return ctx.fail(`You need **Silent Rat** first (or yours ran out). ${ratsLive ? 'Rent' : 'Buy'} it in \`!rat shop\` for ${fmtUsd(SILENT_COST)}${ratsLive ? ' every 14 days' : ''}.`);
     const args = ctx.args[0]?.toLowerCase() === 'rat' ? ctx.args.slice(1) : ctx.args;

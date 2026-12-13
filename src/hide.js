@@ -31,6 +31,12 @@ export const hideCommand = {
     const { store, market, user } = ctx;
     const u = store.user(user.id);
     const arg = ctx.args[0]?.toLowerCase();
+    // "!hide lb" / "!hide leaderboard": keep just your balance off the money leaderboards (no $2m floor, separate from wallet hiding).
+    if (['lb', 'leaderboard', 'board', 'top'].includes(arg)) {
+      u.lb = 'hide'; store.dirty = true;
+      return ctx.reply({ embeds: [makeEmbed({ user, color: COLORS.info, title: '📊 Hidden from the leaderboard', thumbnail: iconImage('hidden'),
+        description: `Your balance won't show on \`${P}lb\` to anyone. Put it back with \`${P}show lb\`.` })] });
+    }
     const typedUnhide = /^\S*unhide$/i.test((ctx.message?.content ?? '').trim().split(/\s+/)[0] ?? ''); // "!unhide"
     const want = typedUnhide ? false : arg === 'on' ? true : arg === 'off' ? false : !u.hidden;
     const value = worth(market, u);

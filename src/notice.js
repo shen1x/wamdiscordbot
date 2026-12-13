@@ -6,9 +6,9 @@ import { OWNER_IDS } from './config.js';
 export const NOTICE = {
   id: 'xmas-update-bal-2026-12-10',
   header: false, // send the text as it is (no "📢 Notice from wam" line)
-  off: true,     // stopped by the owner (Dec 10, 4:56 PM): no more first-!bal DMs
+  off: false,    // on: DM each player the first time they use !bal
   text: [
-    'Want free vc god? our Christmas update is here,',
+    '**Want free vc god?** our Christmas update is here,',
     '- !pack command where you can pull rewards',
     '- vc god (1 month)',
     '- vc boss (1 month)',
@@ -18,9 +18,29 @@ export const NOTICE = {
   ].join('\n'),
 };
 
+// One-time DM sent to a player the first time they gamble (any game) after the Dec 11 restart.
+export const GAMBLE_NOTICE = {
+  id: 'vaults-jobs-update-2026-12-11', // was 'buffed-updates-2026-12-11'; a new id so everyone gets this one once
+  header: false,
+  off: false,
+  text: [
+    '**New update**',
+    '',
+    '* vaults added ( !vault) **can not be ratted** - but can be breached',
+    '* jobs added easy and fun way to make $ ( !jobs)',
+  ].join('\n'),
+};
+
+const BAL_NOTICE = NOTICE;
+
+/** DM the gamble notice to `user` the first time they finish a bet. Never throws, never blocks. */
+export function sendGambleNotice(store, user) {
+  try { sendNotice(store, user, GAMBLE_NOTICE); } catch {}
+}
+
 /** DM the current notice to `user` if they haven't had it yet. Never throws, never blocks. */
-export function sendNotice(store, user) {
-  if (NOTICE.off || !NOTICE.text || !user?.id) return;
+export function sendNotice(store, user, NOTICE = BAL_NOTICE) {
+  if (NOTICE.off || !NOTICE.text || !user?.id || typeof user.send !== 'function' || user.bot) return;
   const sent = (store.data.noticeSent ??= {});
   const ids = (sent[NOTICE.id] ??= {});
   if (ids[user.id]) return;
@@ -30,7 +50,7 @@ export function sendNotice(store, user) {
     .then(() => { ids[user.id] = Date.now(); store.dirty = true; })
     .catch((err) => {
       // DMs closed: counted as done so we don't keep trying. Any other error (e.g. Discord limiting the bot's DMs):
-      // forgotten, so it's tried again on their next !bal.
+      // forgotten, so it's tried again next time.
       console.warn(`[notice] DM to ${user.id} failed: ${err?.code ?? ''} ${err?.message ?? err}`);
       if (err?.code === 50007) { ids[user.id] = Date.now(); store.dirty = true; } else delete ids[user.id];
     });

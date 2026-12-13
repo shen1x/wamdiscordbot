@@ -8,6 +8,7 @@ import { equippedName } from './usernames.js';
 import { verifiedBadge } from './verify.js';
 import { isBanned } from './bans.js';
 import { RANKS, rankIndex, rankLabel } from './ranked.js';
+import { enforceWalletCap, WALLET_CAP_USD } from './walletcap.js';
 
 // Each player's real Discord @handle, written out as text (a mention like <@123> only shows a name for people the
 // viewer's Discord already knows, so everyone else would appear as a raw ID). Cached for 10 minutes.
@@ -42,7 +43,8 @@ const signed = (x) => (x > 0.004 ? `+${fmtUsd(x)}` : x < -0.004 ? `-${fmtUsd(-x)
 function netWorth(market, u) {
   let total = 0;
   for (const [c, units] of Object.entries(u.balances ?? {})) if (COINS[c] && units > 0) total += market.usd(c, units);
-  return total;
+  // A wallet is capped at WALLET_CAP_USD, so the Richest board (which ranks wallet value) never shows more than the cap.
+  return Math.min(total, WALLET_CAP_USD);
 }
 
 const BOARDS = {
@@ -79,13 +81,27 @@ const BOARD_ALIASES = {
   ranked: 'ranked', rank: 'ranked', ranks: 'ranked', r: 'ranked', duels: 'ranked',
 };
 
+// Leaderboard privacy (!show lb / !hide lb): a player can keep their balance off the money leaderboards.
+//   u.lb === 'show'  -> always shown     u.lb === 'hide' -> always hidden
+//   unset            -> owners are hidden by default, everyone else is shown.
+export function lbHidden(store, uid) {
+  const pref = store.peek(uid)?.lb;
+  if (pref === 'show') return false;
+  if (pref === 'hide') return true;
+  return OWNER_IDS.has(uid);
+}
+
 function ranking(store, market, key, withHidden = false) {
   const board = BOARDS[key];
   const rows = [];
   for (const [id, u] of Object.entries(store.data.users)) {
+    // Before ranking wallets, sweep any over-cap wallet into its owner's vault (silent — no DM) so the money board
+    // reflects the $2B wallet cap. Players without a vault keep their overflow in the wallet (nothing is destroyed),
+    // and netWorth() still clamps the displayed value at the cap.
+    if (key === 'rich') enforceWalletCap(store, id);
     // !hide keeps players off the money boards, but everyone shows on the Ranked board (it shows no wallet).
     // Owners' "See full LB" view (withHidden) includes hidden players too.
-    if (!withHidden && key !== 'ranked' && isHidden(store, market, id)) continue;
+    if (!withHidden && key !== 'ranked' && (isHidden(store, market, id) || lbHidden(store, id))) continue;
     if (!withHidden && isBanned(id)) continue; // banned players are left off (their stats are kept)
     const v = board.value(market, u);
     if (board.keep(v, u)) rows.push({ id, v, u });
@@ -105,7 +121,8 @@ async function boardMessage(ctx, key) {
 
   const myIndex = rows.findIndex((r) => r.id === ctx.user.id);
   let footer = `${rows.length} player${rows.length === 1 ? '' : 's'} ranked`;
-  if (isHidden(ctx.store, ctx.market, ctx.user.id)) footer += ` · you're hidden (${P}hide off to show)`;
+  if (lbHidden(ctx.store, ctx.user.id)) footer += ` · your balance is hidden (${P}show lb to appear)`;
+  else if (isHidden(ctx.store, ctx.market, ctx.user.id)) footer += ` · you're hidden (${P}hide off to show)`;
   else if (myIndex >= TOP) footer = `You're #${myIndex + 1} of ${rows.length} · ${board.show(rows[myIndex].v, rows[myIndex].u)}`;
   else if (myIndex === -1) footer += " · you're not on this board yet";
 
@@ -192,7 +209,7 @@ async function fullBoard(ctx, key) {
   const lines = top.map((r, i) => {
     const place = MEDALS[i] ?? `\`#${i + 1}\``;
     const name = names[i] === 'Unknown player' ? `**Unknown player** (\`${r.id}\`)` : `[${clean(names[i]).replace(/[[\]]/g, '')}](https://discord.com/users/${r.id})`;
-    const hidden = key !== 'ranked' && isHidden(ctx.store, ctx.market, r.id) ? ' · *hidden*' : '';
+    const hidden = key !== 'ranked' && (isHidden(ctx.store, ctx.market, r.id) || lbHidden(ctx.store, r.id)) ? ' · *hidden*' : '';
     return `${place} ${name} · **${board.show(r.v, r.u)}**${hidden}`;
   });
   // Keep it under Discord's embed limit.
@@ -208,6 +225,20 @@ async function fullBoard(ctx, key) {
     footer: `Only you can see this · top ${shown} of ${rows.length} players · ${hiddenCount} hidden player${hiddenCount === 1 ? '' : 's'} included`,
   }).setTimestamp();
 }
+
+export const showCommand = {
+  name: 'show', aliases: [], category: 'wallet',
+  usage: 'show lb', description: 'Show your balance on the leaderboard again',
+  details: `Your balance is kept off the \`${P}lb\` money boards until you run \`${P}show lb\`. Hide it again with \`${P}hide lb\`. (Owners are hidden by default.)`,
+  async run(ctx) {
+    const { store, user } = ctx;
+    const what = ctx.args[0]?.toLowerCase();
+    if (!['lb', 'leaderboard', 'board', 'top', 'rich'].includes(what)) return ctx.fail(`Use \`${P}show lb\` to put your balance on the leaderboard, or \`${P}hide lb\` to take it off.`);
+    const u = store.user(user.id);
+    u.lb = 'show'; store.dirty = true;
+    return ctx.reply({ embeds: [makeEmbed({ user, color: COLORS.win, title: '📊 On the leaderboard', description: `Your balance now shows on \`${P}lb\`. Hide it again with \`${P}hide lb\`.` })] });
+  },
+};
 
 export const leaderboardCommand = {
   name: 'leaderboard', aliases: ['lb', 'top', 'rich'], category: 'wallet',

@@ -1,4 +1,4 @@
-// Chat rewards: every 750 messages someone sends pays them $100k of a random coin, and the bot pings them
+// Chat rewards: every 750 messages someone sends pays them $625k of a random coin, and the bot pings them
 // in the channel where they hit it. The more they chat, the more they earn.
 //
 //   Anti-spam: a message only counts if it's at least 20 seconds after their last counted one and has
@@ -10,9 +10,10 @@ import { STREAK, streakMult, nextStreak, STREAK_TEXT, notifyAll, ASK_LINE, notif
 import { isBanned } from './bans.js';
 import { vcBoost, vcBoostTag } from './boosts.js';
 import { COLORS, makeEmbed, fmtUsd, coinAmountSigned, coinImage, randInt, scale, bar, badgeFor } from './util.js';
+import { rewardsPaused } from './rewardpause.js';
 
 export const CHAT = {
-  rewardUsd: 100_000,  // paid every `every` counted messages (x the streak)
+  rewardUsd: 625_000,  // paid every `every` counted messages (x the streak); a full 9-reward streak pays $375M
   every: 750,
   gapMs: 20_000,       // messages closer together than this don't count (stops spam)
   minLength: 4,
@@ -23,6 +24,7 @@ const chatOf = (store, uid) => (store.user(uid).chat ??= { count: 0, rewards: 0,
 /** Call for every message. Counts it and pays + announces every CHAT.every messages. */
 export async function countMessage({ message, store, market }) {
   if (message.author?.bot || !message.guild || isBanned(message.author.id)) return; // banned players earn nothing
+  if (rewardsPaused(store)) return; // paused (a server was deleted, or an owner paused them)
   const text = message.content?.trim() ?? '';
   if (text.startsWith(P)) return;
   if (text.length < CHAT.minLength && !message.attachments?.size) return;
@@ -42,7 +44,7 @@ export async function countMessage({ message, store, market }) {
   const mult = streakMult(c.streak ?? 0);
   const boost = vcBoost(store, message.author.id); // pack booster (VC & chat)
   const units = Math.floor(((CHAT.rewardUsd * mult * boost) / price) * scale(coin));
-  c.streak = nextStreak(c.streak); // back to 0 after the $20M reward
+  c.streak = nextStreak(c.streak); // back to 0 after the $125M reward
   store.add(message.author.id, coin, units);
   const usd = market.usd(coin, units);
   c.rewards += 1;

@@ -1,4 +1,4 @@
-// Voice chat rewards: every full hour someone spends in a voice channel earns them $100k of a random coin (plus the streak).
+// Voice chat rewards: every full hour someone spends in a voice channel earns them $625k of a random coin (plus the streak).
 // The bot pings them in that voice channel's text chat when they get it.
 //
 //   Checked once a minute. Only real people count (no bots), and the server's AFK channel doesn't count.
@@ -8,24 +8,25 @@
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, MessageFlags } from 'discord.js';
 import { COINS, OWNER_IDS } from './config.js';
 import { isBanned } from './bans.js';
+import { rewardsPaused } from './rewardpause.js';
 import { vcBoost, vcBoostTag } from './boosts.js';
 import { COLORS, makeEmbed, fmtUsd, coinAmountSigned, coinImage, discordTime, randInt, scale, bar, badgeFor } from './util.js';
 
 export const VC = {
-  rewardUsd: 100_000,       // paid every full hour in voice (x the streak)
+  rewardUsd: 625_000,       // paid every full hour in voice (x the streak); a full 9-hour streak pays $375M
   hourMs: 60 * 60 * 1000,
   tickMs: 60 * 1000,        // how often voice channels are checked
 };
 
-// Streak multiplier for rewards in a row (base $100k), lowered Dec 2026 (was up to 2500x / $125M):
-//   1st 1x ($100k) · 2nd 4x ($400k) · 3rd 10x ($1M) · 4th 25x ($2.5M) · 5th 50x ($5M) · 6th 75x ($7.5M)
-//   7th 100x ($10M) · 8th 135x ($13.5M) · 9th 200x ($20M), then it starts over at 1x. Full 9 hours = $60M.
+// Streak multiplier for rewards in a row (base $625k; raised back up Dec 11 so the top reward is $125M again):
+//   1st 1x ($625k) · 2nd 4x ($2.5M) · 3rd 10x ($6.25M) · 4th 25x ($15.6M) · 5th 50x ($31.25M) · 6th 75x ($46.9M)
+//   7th 100x ($62.5M) · 8th 135x ($84.4M) · 9th 200x ($125M), then it starts over at 1x. Full 9 hours = $375M.
 // Being inactive for more than 30 minutes also resets it to 1x.
 export const STREAK = { mults: [1, 4, 10, 25, 50, 75, 100, 135, 200], idleMs: 30 * 60 * 1000 };
 export const streakMult = (streak) => STREAK.mults[streak % STREAK.mults.length] ?? 1;
-/** Streak after a reward is paid: the $20M one (9th) starts the cycle over. */
+/** Streak after a reward is paid: the $125M one (9th) starts the cycle over. */
 export const nextStreak = (streak) => ((streak ?? 0) + 1) % STREAK.mults.length;
-export const STREAK_TEXT = '1x → 4x → 10x → 25x → 50x → 75x → 100x ($10M) → 135x → 200x ($20M), then back to 1x';
+export const STREAK_TEXT = '1x → 4x → 10x → 25x → 50x → 75x → 100x ($62.5M) → 135x → 200x ($125M), then back to 1x';
 
 const lastSeen = new Map(); // userId -> time they were last counted in voice (this run of the bot)
 
@@ -42,6 +43,7 @@ function pay(store, market, uid, mult = 1) {
 
 /** Counts time for everyone in voice and pays/announces every full hour. */
 export async function tickVoice({ client, store, market }) {
+  if (rewardsPaused(store)) { lastSeen.clear(); return; } // paused (a server was deleted, or an owner paused them): no progress
   const now = Date.now();
   const here = new Set();
   for (const guild of client.guilds.cache.values()) {
@@ -68,7 +70,7 @@ export async function tickVoice({ client, store, market }) {
         v.hours += 1;
         const mult = streakMult(v.streak ?? 0);
         const r = pay(store, market, vs.id, mult);
-        v.streak = nextStreak(v.streak); // back to 0 after the $20M reward
+        v.streak = nextStreak(v.streak); // back to 0 after the $125M reward
         v.earnedUsd += r.usd;
         const channel = vs.channel;
         if (channel?.isTextBased?.() && v.notify !== false && !store.data.notifyAllOff?.vc) { // !vc notify off / !notify off / owner !vc notify all off skip the ping

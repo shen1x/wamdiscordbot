@@ -8,10 +8,11 @@ import { ActionRowBuilder, AttachmentBuilder, ButtonBuilder, ButtonStyle, Messag
 import { PREFIX as P } from './config.js';
 import { COLORS, makeEmbed, fmtUsd, safeHandler, badgeFor } from './util.js';
 import { TIERS, SILENT_COST, SILENT_TIER, ANTIVIRUS, giftTier, giftSilent, giftAv, avProblem, ratsReleased } from './rat.js';
-import { USERNAMES, claimPrice, clean as cleanName, giftNameProblem, giftName, walletUsd, ownsName, giveOwnedNameProblem, giveOwnedName, nameValue } from './usernames.js';
+import { USERNAMES, claimPrice, clean as cleanName, giftNameProblem, giftName, walletUsd, ownsName, giveOwnedNameProblem, giveOwnedName, nameValue , spendableUsd } from './usernames.js';
 import { renderGift } from './giftchart.js';
 import { findCat, isListed, giveCat, buyCat, catLine, tierOfModel, short as catShort } from './cats.js';
 import { catNo, parseCatNo } from './catchart.js';
+import { kindName } from './ribits.js';
 import { createGift, closedGift } from './giftopen.js';
 
 const CONFIRM_MS = 30_000;
@@ -74,15 +75,16 @@ function preflight(store, market, payer, uid, it) {
   if (giftsOff(store, uid)) return 'This person is not accepting gifts.';
   if (it.kind === 'cat') {
     const c = findCat(store, it.number);
-    if (!c) return `There's no Scared Cat ${it.title.slice(11)}.`;
+    if (!c) return `There's no Scared Cat, Ribit or Doll #${catNo(it.number)}.`;
+    it.title = `${kindName(c)} #${catNo(c.number)}`;
     if (it.owned) return c.owner === payer ? null : `You don't own ${it.title} anymore.`;
     if (!isListed(store, it.number)) return c.owner === uid ? `They already own ${it.title}.` : `${it.title} belongs to <@${c.owner}>, so it can't be bought.`;
-    if (walletUsd(store, market, payer) < c.price - 0.005) return `**${it.title}** costs **${fmtUsd(c.price)}** and your wallet is worth ${fmtUsd(walletUsd(store, market, payer))}.`;
+    if (spendableUsd(store, market, payer) < c.price - 0.005) return `**${it.title}** costs **${fmtUsd(c.price)}** and you have ${fmtUsd(spendableUsd(store, market, payer))} (wallet + vault).`;
     return null;
   }
   if (it.kind === 'username' && it.owned) return giveOwnedNameProblem(store, payer, uid, it.name);
   if (it.kind === 'username') return giftNameProblem(store, market, payer, uid, it.name);
-  if (walletUsd(store, market, payer) < it.cost - 0.005) return `**${it.title}** costs **${fmtUsd(it.cost)}** and your wallet is worth ${fmtUsd(walletUsd(store, market, payer))}.`;
+  if (spendableUsd(store, market, payer) < it.cost - 0.005) return `**${it.title}** costs **${fmtUsd(it.cost)}** and you have ${fmtUsd(spendableUsd(store, market, payer))} (wallet + vault).`;
   if (it.kind === 'tier') {
     const perm = store.data.ratTiers?.[uid]?.perm;
     if (!TIERS[it.t].rentMs && perm && perm <= it.t) return `They already own Tier ${it.t}${perm < it.t ? ' or better' : ''}.`;
@@ -177,12 +179,13 @@ export const giftCommand = {
     // A cat you own is given for free; a cat listed in !shop is bought for them.
     if (item.kind === 'cat') {
       const c = findCat(store, item.number);
-      if (!c) return ctx.fail(`There's no Scared Cat #${catNo(item.number)}. Check the number on the card (\`${P}cats\` or \`${P}shop\`).`);
+      if (!c) return ctx.fail(`There's no Scared Cat, Ribit or Doll #${catNo(item.number)}. Check the number on the card (\`${P}inv\` or \`${P}shop\`).`);
+      item.title = `${kindName(c)} #${catNo(c.number)}`;
       item.owned = !isListed(store, item.number) && c.owner === user.id;
       item.free = item.owned;
       item.cost = item.owned ? (c.paidUsd ?? c.price) : c.price;
       item.subtitle = catLine(c);
-      item.use = `See your cats with \`${P}cats\`.`;
+      item.use = `See it in your inventory with \`${P}inv\`.`;
     }
     const problem = preflight(store, market, user.id, target.id, item);
     if (problem) return ctx.fail(problem);

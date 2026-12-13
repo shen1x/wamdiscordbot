@@ -51,6 +51,7 @@ export class Store {
     const b = this.user(id).balances;
     b[coin] = (b[coin] ?? 0) + units;
     this.dirty = true;
+    if (units > 0 && this.afterCredit) { try { this.afterCredit(id, coin, units); } catch { /* cap hook must never break a credit */ } }
   }
 
   /** Removes units if the user has enough. Returns true on success. */

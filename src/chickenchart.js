@@ -171,16 +171,32 @@ function burst(ctx, cx, cy) {
   ctx.restore();
 }
 
+/** Screen scroll (px) that shows the right lanes for a chicken that has crossed `pos` lanes. */
+const scrollFor = (pos, n) => { const first = Math.max(0, Math.min(pos - 1, n - 4)); return first === 0 ? 0 : SIDEWALK_W + first * LANE_W; };
+/** World x of the chicken after `pos` lanes (0 = on the sidewalk). */
+const chickWorldX = (pos) => (pos === 0 ? 90 : SIDEWALK_W + (pos - 1) * LANE_W + LANE_W / 2);
+const laneWorldX = (lane) => SIDEWALK_W + lane * LANE_W + LANE_W / 2; // lane is 0-based
+
 /**
  * @param {object} o
  * @param {number[]} o.mults   multiplier for each lane (lane 1 = mults[0])
  * @param {number} o.pos       lanes crossed so far (0 = still on the sidewalk)
  * @param {'playing'|'hit'|'cashed'} o.state
- * @param {number} [o.seed]    changes the traffic between frames
+ * @param {number} [o.seed]    the traffic pattern
+ * @param {number} [o.clock]   seconds of traffic time (cars drive down their lanes as it goes up)
  * @returns {Buffer|null}
  */
-export function renderChicken({ mults, pos, state, seed = 1 }) {
+export function renderChicken({ mults, pos, state, seed = 1, clock = 0 }) {
+  const c = drawScene({ mults, pos, state, seed, clock });
+  return c ? c.toBuffer('image/png') : null;
+}
+
+/** The road at one moment. `scroll`, `chickX` (world), `hopY`, `hitCarY` and `boom` let the clip animate it. */
+function drawScene({ mults, pos, state, seed = 1, clock = 0, scroll = null, chickX = null, hopY = 0, hitCarY = null, boom = null, clear = null }) {
   if (!canvas) return null;
+  const n = mults.length;
+  const S = scroll ?? scrollFor(pos, n);
+  const sx = (wx) => PANEL.x + wx - S; // world → screen
   const c = canvas.createCanvas(W, H);
   const ctx = c.getContext('2d');
   ctx.fillStyle = C.bg;
@@ -196,21 +212,15 @@ export function renderChicken({ mults, pos, state, seed = 1 }) {
   roundRect(ctx, PANEL.x, PANEL.y, PANEL.w, PANEL.h, 14);
   ctx.clip();
 
-  // Which lanes are on screen: the chicken stays in the 1st or 2nd slot as it crosses.
-  const first = Math.max(0, Math.min(pos - 1, mults.length - 4)); // lane index (0-based) in the first slot
-  const showSidewalk = first === 0;
-  const laneX0 = PANEL.x + (showSidewalk ? SIDEWALK_W : 0);
-  const laneCenter = (lane) => laneX0 + (lane - first) * LANE_W + LANE_W / 2; // lane is 0-based
-
-  // Sidewalk with slabs + crosswalk
-  if (showSidewalk) {
+  // Sidewalk with slabs + crosswalk (scrolls away as the chicken crosses)
+  if (S < SIDEWALK_W + 10) {
     for (let y = PANEL.y - 10; y < PANEL.y + PANEL.h; y += 105) {
-      roundRect(ctx, PANEL.x + 133, y, 30, 94, 3);
+      roundRect(ctx, sx(133), y, 30, 94, 3);
       ctx.fillStyle = C.slab;
       ctx.fill();
     }
     for (let k = 0; k < 5; k++) {
-      roundRect(ctx, PANEL.x + 14 + k * 31, ROW_Y + 22, 25, 66, 3);
+      roundRect(ctx, sx(14 + k * 31), ROW_Y + 22, 25, 66, 3);
       ctx.fillStyle = C.slab;
       ctx.fill();
     }
@@ -220,8 +230,8 @@ export function renderChicken({ mults, pos, state, seed = 1 }) {
   ctx.strokeStyle = C.dash;
   ctx.lineWidth = 2.5;
   ctx.setLineDash([18, 18]);
-  for (let k = 0; k <= 5; k++) {
-    const x = laneX0 + k * LANE_W;
+  for (let k = 0; k <= n; k++) {
+    const x = sx(SIDEWALK_W + k * LANE_W);
     if (x <= PANEL.x + 4 || x >= PANEL.x + PANEL.w) continue;
     ctx.beginPath();
     ctx.moveTo(x, PANEL.y);
@@ -230,10 +240,12 @@ export function renderChicken({ mults, pos, state, seed = 1 }) {
   }
   ctx.setLineDash([]);
 
-  // Manholes + multiplier pills
-  for (let lane = first; lane < Math.min(mults.length, first + 5); lane++) {
-    const x = laneCenter(lane);
-    if (x - LANE_W / 2 > PANEL.x + PANEL.w) break;
+  const visible = (lane) => { const x = sx(laneWorldX(lane)); return x > PANEL.x - LANE_W && x < PANEL.x + PANEL.w + LANE_W; };
+
+  // Manholes
+  for (let lane = 0; lane < n; lane++) {
+    if (!visible(lane)) continue;
+    const x = sx(laneWorldX(lane));
     ctx.beginPath();
     ctx.ellipse(x, HOLE_Y, 48, 26, 0, 0, Math.PI * 2);
     ctx.fillStyle = C.holeRim;
@@ -250,7 +262,25 @@ export function renderChicken({ mults, pos, state, seed = 1 }) {
       ctx.lineTo(x + dx, HOLE_Y + 8);
       ctx.stroke();
     }
+  }
 
+  // Traffic: each lane has its own car (or none), driving down at its own speed, looping. Lanes right around the
+  // chicken stay clear (the crash car is drawn separately).
+  const span = PANEL.h + 260;
+  const keepClear = clear ?? new Set([pos - 1, pos]);
+  for (let lane = 0; lane < n; lane++) {
+    if (keepClear.has(lane) || !visible(lane)) continue;
+    const rand = rng(seed * 7919 + lane * 131 + 17);
+    if (rand() < 0.38) continue;
+    const speed = 240 + rand() * 260, phase = rand() * span;
+    const y = PANEL.y - 120 + ((phase + speed * clock) % span);
+    drawCar(ctx, sx(laneWorldX(lane)), y, CAR_COLORS[Math.floor(rand() * CAR_COLORS.length)]);
+  }
+
+  // Multiplier pills (on top of the traffic so they're always readable)
+  for (let lane = 0; lane < n; lane++) {
+    if (!visible(lane)) continue;
+    const x = sx(laneWorldX(lane));
     const label = `${mults[lane].toFixed(2).replace(/\.?0+$/, '')}x`;
     ctx.font = '800 15px CrashBold';
     const pw = Math.max(70, ctx.measureText(label).width + 30);
@@ -271,31 +301,20 @@ export function renderChicken({ mults, pos, state, seed = 1 }) {
     ctx.fillText(label, x, PILL_Y + 1);
   }
 
-  // Traffic: a few cars in lanes other than the chicken's (the crash car is drawn separately).
-  const rand = rng(seed * 7919 + pos * 31);
-  for (let lane = first; lane < first + 5; lane++) {
-    if (lane === pos - 1 || lane >= mults.length) continue;
-    if (rand() < 0.45) continue;
-    // Above the chicken row, or below the multiplier pills, so labels are never covered.
-    const top = [PANEL.y + 55, ROW_Y - 110];
-    const bottom = [PILL_Y + 85, PANEL.y + PANEL.h - 55];
-    const [a, b] = rand() < 0.65 ? top : bottom;
-    const y = a + rand() * Math.max(0, b - a);
-    drawCar(ctx, laneCenter(lane), y, CAR_COLORS[Math.floor(rand() * CAR_COLORS.length)]);
-  }
-
-  // The chicken
-  const chickX = pos === 0 ? PANEL.x + 90 : laneCenter(pos - 1);
-  if (state === 'hit') {
-    burst(ctx, chickX, ROW_Y + 10);
-    drawChicken(ctx, chickX, ROW_Y, true);
-    drawCar(ctx, chickX, ROW_Y - 40, CAR_COLORS[Math.floor(rand() * CAR_COLORS.length)]);
+  // The chicken (and the car that hit it)
+  const cx = sx(chickX ?? chickWorldX(pos));
+  const dead = boom ?? state === 'hit';
+  if (dead) {
+    burst(ctx, cx, ROW_Y + 10);
+    drawChicken(ctx, cx, ROW_Y, true);
   } else {
-    drawChicken(ctx, chickX, ROW_Y);
+    drawChicken(ctx, cx, ROW_Y + hopY);
   }
+  const carY = hitCarY ?? (state === 'hit' ? ROW_Y - 40 : null);
+  if (carY != null) drawCar(ctx, cx, carY, CAR_COLORS[seed % CAR_COLORS.length]);
   ctx.restore();
 
-  // Status line under the road
+  // Status line above the road
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.font = '800 18px CrashBold';
@@ -303,5 +322,40 @@ export function renderChicken({ mults, pos, state, seed = 1 }) {
   else if (state === 'cashed') { ctx.fillStyle = C.win; ctx.fillText(`Cashed out at ${pos ? mults[pos - 1] : 1}x`, W / 2, 25); }
   else { ctx.fillStyle = '#b1bad3'; ctx.font = '600 16px CrashSemi'; ctx.fillText(pos ? `Lane ${pos} of ${mults.length}` : 'Ready to cross', W / 2, 25); }
 
-  return c.toBuffer('image/png');
+  return c;
+}
+
+// ── Live "video": one hop as a GIF ──
+import { makePalette, encodeGif } from './gif.js';
+/**
+ * The chicken hopping from lane `from` to lane `from + 1` while the road scrolls and traffic drives by. With
+ * `hit`, a car speeds down that lane and hits it as it lands. Plays once.
+ * Returns { gif, ms, clock } (clock: traffic time at the end, for the still picture that follows).
+ */
+export function renderChickenClip({ mults, from, hit = false, seed = 1, clock = 0, fps = 18, scale = 0.66 }) {
+  if (!canvas) return null;
+  const n = mults.length, to = from + 1;
+  const GW = Math.round(W * scale), GH = Math.round(H * scale);
+  const small = canvas.createCanvas(GW, GH);
+  const g = small.getContext('2d');
+  const hopN = Math.round(fps * 0.7), after = hit ? Math.round(fps * 0.45) : Math.round(fps * 0.15);
+  const s0 = scrollFor(from, n), s1 = scrollFor(to, n), x0 = chickWorldX(from), x1 = chickWorldX(to);
+  const clear = new Set([from - 1, from, to]);
+  const frames = [];
+  let t = clock;
+  for (let k = 0; k <= hopN + after; k++) {
+    const u = Math.min(1, k / hopN), ease = u * u * (3 - 2 * u);
+    const landed = k >= hopN;
+    g.drawImage(drawScene({
+      mults, pos: landed ? to : from, state: landed && hit ? 'hit' : 'playing', seed, clock: t, clear,
+      scroll: s0 + (s1 - s0) * ease, chickX: x0 + (x1 - x0) * ease, hopY: -70 * Math.sin(Math.PI * u),
+      // the crash car comes down the lane and reaches the chicken just as it lands
+      hitCarY: hit ? (landed ? ROW_Y - 40 : PANEL.y - 160 + (ROW_Y - 40 - (PANEL.y - 160)) * u * u) : null,
+      boom: hit && landed,
+    }), 0, 0, GW, GH);
+    frames.push(new Uint8ClampedArray(g.getImageData(0, 0, GW, GH).data));
+    t += 1 / fps;
+  }
+  const palette = makePalette(frames[0]);
+  return { gif: encodeGif(GW, GH, frames, 1000 / fps, palette), ms: (frames.length * 1000) / fps, clock: t };
 }

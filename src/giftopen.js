@@ -64,7 +64,7 @@ export async function handleGiftOpen(interaction, store) {
   const [, id, where] = interaction.customId.split(':');
   const g = store.data.giftReveals?.[id];
   if (!g) {
-    await interaction.reply({ content: 'This gift is too old to open here. Check what you got with `!cats`, `!username` or `!rat`.', flags: MessageFlags.Ephemeral }).catch(() => {});
+    await interaction.reply({ content: 'This gift is too old to open here. Check what you got with `!inv`, `!username` or `!rat`.', flags: MessageFlags.Ephemeral }).catch(() => {});
     return true;
   }
   if (interaction.user.id !== g.to.id) {
@@ -78,5 +78,5 @@ export async function handleGiftOpen(interaction, store) {
 }
 
 export const giftUse = (kind) => ({
-  cat: `See your cats with \`${P}cats\`.`,
+  cat: `See it in your inventory with \`${P}inv\`.`,
 }[kind] ?? null);

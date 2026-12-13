@@ -94,15 +94,20 @@ export const iconEmoji = (key, fallback = '') => iconEmojis[key]?.str ?? fallbac
 // verify.js tells util who is verified. Every embed description then gets the verified badge after a verified
 // player's mention (<@id>), unless that line already has the badge (e.g. the leaderboard puts it after @username).
 let isVerifiedId = () => false;
+let isStarId = () => false;
 export function setVerifiedLookup(fn) { isVerifiedId = fn; }
-/** ' <badge>' after a verified player's name, '' for everyone else. */
-export const badgeFor = (id) => (id && isVerifiedId(id) && iconEmoji('verified') ? ` ${iconEmoji('verified')}` : '');
+/** star.js tells util who has the star badge (assets/icons/star.png). */
+export function setStarLookup(fn) { isStarId = fn; }
+/** Every badge a player has, in order (verified tick, then star), as emoji text. '' if none. */
+export const badgesOf = (id) => (id ? [isVerifiedId(id) && iconEmoji('verified'), isStarId(id) && iconEmoji('star')].filter(Boolean).join(' ') : '');
+/** ' <badges>' after a badged player's name, '' for everyone else. */
+export const badgeFor = (id) => { const b = badgesOf(id); return b ? ` ${b}` : ''; };
 export function badgeMentions(text) {
   if (typeof text !== 'string' || !text.includes('<@')) return text;
-  const badge = iconEmoji('verified');
-  if (!badge) return text;
-  return text.split('\n').map((line) => (line.includes(badge) ? line
-    : line.replace(/<@!?(\d{17,20})>/g, (m, id) => (isVerifiedId(id) ? `${m} ${badge}` : m)))).join('\n');
+  const marks = [iconEmoji('verified'), iconEmoji('star')].filter(Boolean);
+  if (!marks.length) return text;
+  return text.split('\n').map((line) => (marks.some((b) => line.includes(b)) ? line
+    : line.replace(/<@!?(\d{17,20})>/g, (m, id) => { const b = badgesOf(id); return b ? `${m} ${b}` : m; }))).join('\n');
 }
 {
   const setDescription = EmbedBuilder.prototype.setDescription;

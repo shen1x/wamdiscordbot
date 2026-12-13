@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { canvas, roundRect } from './canvas.js';
+import { kindName } from './ribits.js';
 
 // The cat pictures (assets/cats/<name>.png, transparent background), loaded once at start-up.
 const CAT_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'assets', 'cats');
@@ -12,12 +13,20 @@ const CAT_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'a
 // their number is XMAS_BASE + 1 … 10, which no other cat can ever reach.
 export const XMAS_BASE = 10_000_000;
 const isXmasNo = (n) => n > XMAS_BASE && n <= XMAS_BASE + 99;
+// Mythic Ribits are numbered R1 → R15; inside the bot their number is RIBIT_MYTHIC_BASE + 1 … 15.
+export const RIBIT_MYTHIC_BASE = 20_000_000;
+const isRibitMythNo = (n) => n > RIBIT_MYTHIC_BASE && n <= RIBIT_MYTHIC_BASE + 999;
+// Mythic Dolls are numbered -1 → -9; inside the bot their number is DOLL_MYTHIC_BASE + 1 … 9.
+export const DOLL_MYTHIC_BASE = 30_000_000;
+const isDollMythNo = (n) => n > DOLL_MYTHIC_BASE && n <= DOLL_MYTHIC_BASE + 999;
 /** A cat's number as players see it, without the # (1,264 · 01 · 010). */
-export const catNo = (n) => (isXmasNo(n) ? `0${n - XMAS_BASE}` : Number(n).toLocaleString('en-US'));
+export const catNo = (n) => (isXmasNo(n) ? `0${n - XMAS_BASE}` : isRibitMythNo(n) ? `R${n - RIBIT_MYTHIC_BASE}` : isDollMythNo(n) ? `-${n - DOLL_MYTHIC_BASE}` : Number(n).toLocaleString('en-US'));
 /** A typed cat number ("#1264", "1,264", "01", "010") → the bot's number (NaN if it isn't one). */
 export const parseCatNo = (raw) => {
   const t = String(raw ?? '').replace(/[#,\s]/g, '');
   if (/^0\d+$/.test(t)) return XMAS_BASE + Number(t.slice(1));
+  if (/^r\d+$/i.test(t)) return RIBIT_MYTHIC_BASE + Number(t.slice(1));
+  if (/^(d|-)\d+$/i.test(t)) return DOLL_MYTHIC_BASE + Number(t.slice(1)); // Mythic Dolls: -1 (or D1)
   return /^\d+$/.test(t) ? Number(t) : NaN;
 };
 export const catSlug = (model) => String(model).toLowerCase().replace(/\s+/g, '');
@@ -70,6 +79,8 @@ const shade = (hex, amt) => {
 };
 // Mythic cats: the # ribbon takes the cat's own main colour (picked from its picture).
 const MYTHIC_RIBBON = {
+  'rosehex': '#e0399a', 'sapphirehex': '#1f6fe0', 'ragdoll': '#c9c9c9', 'bumblehex': '#e0b800', 'shadowhex': '#3a3a40', 'duskhex': '#8a3ad0', 'jesterhex': '#b3201f', 'frozenhex': '#2aa8e0', 'invisiblehex': '#9aa0a8',
+  'moonpearl': '#9ea3c6', 'iridia': '#c030d8', 'crystalline': '#203fbf', 'forestspirit': '#4f9a1f', 'templegolem': '#9d5a0d', 'lunarribit': '#9ea3c6', 'glacius': '#257bd8', 'jadeknight': '#1f9a4a', 'obsidianribit': '#aa0013', 'tempestribit': '#1c35a3', 'phantomribit': '#478bce', 'archmage': '#5a0aae', 'galaxia': '#270da2', 'goldenmonarch': '#c49a1c', 'phoenixribit': '#c72f0d',
   'lynx': '#b7b7bf', 'tomb': '#b9a176', 'tiger': '#c85005', 'plumblossom': '#d04f50', 'sakura': '#e17599', 'cumulus': '#6092d9',
   'snowflake': '#4492df', 'shackled': '#cab2b1', 'gilded': '#c39e57', 'iceshard': '#349edb', 'venom': '#50a805', 'ooze': '#4ead03',
   'acid': '#50b104', 'static': '#221c2c', 'shadowsmoke': '#430e7d', 'dryad': '#438e0f', 'kitsune': '#d44a53', 'thornrose': '#a22118',
@@ -648,7 +659,7 @@ export function renderCatGift({ from, to, cat, tier, value }) {
   // name + rarity badge
   ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
   ctx.fillStyle = '#ffffff'; ctx.font = '800 34px CrashBold';
-  ctx.fillText(`Scared Cat #${catNo(cat.number)}`, W / 2, 540);
+  ctx.fillText(`${kindName(cat)} #${catNo(cat.number)}`, W / 2, 540);
   ctx.font = '800 15px CrashBold';
   const label = tier.toUpperCase();
   const bw = ctx.measureText(label).width + 28;

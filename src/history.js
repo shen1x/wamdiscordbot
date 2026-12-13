@@ -1,7 +1,11 @@
-import { ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags } from 'discord.js';
+import { ActionRowBuilder, AttachmentBuilder, ButtonBuilder, ButtonStyle, MessageFlags } from 'discord.js';
+import { renderNet } from './netchart.js';
+import { sendGambleNotice } from './notice.js';
 import { COLORS, makeEmbed, fmtUsd, coinEmoji, discordTime, safeHandler } from './util.js';
 import { releaseBet, usesOwnProtection } from './inplay.js';
 import { recordRanked } from './ranked.js';
+import { freeGame, settleFree } from './freeplay.js';
+import { vaultBoost } from './vaultboost.js';
 
 const DAY = 24 * 60 * 60 * 1000;
 export const HISTORY_KEEP_MS = 30 * DAY; // bets older than this are pruned
@@ -67,6 +71,20 @@ export function resetNetHistoryOnce(store) {
   console.log(`[net reset] reset net and history for ${n} players.`);
 }
 
+/** Net and wagered per UTC day, kept forever (small: one entry per day played). Backfilled from history. */
+export function dailyOf(u) {
+  if (!u.daily) {
+    u.daily = {};
+    for (const e of u.history ?? []) addToDaily(u.daily, e);
+  }
+  return u.daily;
+}
+function addToDaily(daily, e) {
+  const k = new Date(e.t).toISOString().slice(0, 10);
+  const d = (daily[k] ??= { n: 0, w: 0, b: 0 });
+  d.n += e.net; d.w += e.usd; d.b += 1;
+}
+
 export function lifetime(u) {
   if (!u.lifetime) {
     const lt = { wagered: 0, net: 0, bets: 0, wins: 0, losses: 0, best: 0, worst: 0, since: Date.now() };
@@ -84,6 +102,28 @@ function addToLifetime(lt, e) {
   else if (e.p < e.b) lt.losses += 1;
   lt.best = Math.max(lt.best, e.net);
   lt.worst = Math.min(lt.worst, e.net);
+  if (e.b > 0 && e.p > e.b) lt.bestMult = Math.max(lt.bestMult ?? 0, e.p / e.b);
+}
+
+/** Best multiplier ever won (backfilled from the kept history the first time). */
+export function bestMultOf(u) {
+  const lt = lifetime(u);
+  if (lt.bestMult == null) {
+    lt.bestMult = 0;
+    for (const e of u.history ?? []) if (e.b > 0 && e.p > e.b) lt.bestMult = Math.max(lt.bestMult, e.p / e.b);
+  }
+  return lt.bestMult;
+}
+
+/** Days in a row with at least one bet, ending today (or yesterday, so it doesn't drop to 0 before today's first bet). UTC days. */
+export function dayStreakOf(u) {
+  const d = dailyOf(u);
+  const key = (t) => new Date(t).toISOString().slice(0, 10);
+  let t = Date.now();
+  if (!d[key(t)]) t -= DAY;
+  let n = 0;
+  while (d[key(t)]) { n++; t -= DAY; }
+  return n;
 }
 
 /**
@@ -104,14 +144,30 @@ function settleWholeWallet(ctx, game, coin, bet, payout) {
 
 export function recordBet(ctx, game, coin, bet, payout) {
   const { store, market, user } = ctx;
+  sendGambleNotice(store, user); // one-time "new buffed updates" DM on their first gamble
+  if (freeGame(user.id, game)) {
+    // Free play: no win, no loss, nothing saved (see freeplay.js).
+    if (!usesOwnProtection(game)) releaseBet(store, user.id, coin, bet, game);
+    settleFree(ctx, coin, bet, payout);
+    store.dirty = true;
+    return;
+  }
   // This bet is finished, so its coins are no longer "in play" (crash protection, see inplay.js).
   if (!usesOwnProtection(game)) releaseBet(store, user.id, coin, bet, game);
   // Duels (and b4b) count toward Ranked.
   // Ranked: duels, plus Black Tea games with a buy-in (players' pot, no house).
   if (String(game).endsWith('duel') || game === 'blacktea') recordRanked(store, market, user.id, coin, bet, payout, game);
   settleWholeWallet(ctx, game, coin, bet, payout);
+  // Vault interest: a win in a house game pays extra, a % of the profit, based on how much is in the player's vault.
+  const pvp = String(game).endsWith('duel') || game === 'blacktea' || game === 'b4b';
+  if (!pvp && payout > bet) {
+    const boost = vaultBoost(store, market, user.id);
+    const extra = boost ? Math.floor((payout - bet) * boost) : 0;
+    if (extra > 0) { store.add(user.id, coin, extra); payout += extra; ctx.vaultBonus = (ctx.vaultBonus ?? 0) + market.usd(coin, extra); }
+  }
   const u = store.user(user.id);
   lifetime(u); // make sure totals exist (backfilled) before adding this bet
+  dailyOf(u);
   const h = (u.history ??= []);
   h.push({
     t: Date.now(),
@@ -123,6 +179,7 @@ export function recordBet(ctx, game, coin, bet, payout) {
     net: market.usd(coin, payout - bet),
   });
   addToLifetime(u.lifetime, h[h.length - 1]);
+  addToDaily(u.daily, h[h.length - 1]);
   const cutoff = Date.now() - HISTORY_KEEP_MS;
   while (h.length && (h[0].t < cutoff || h.length > HISTORY_MAX)) h.shift();
 
@@ -241,7 +298,7 @@ export const historyCommand = {
 export const netCommand = {
   name: 'net', aliases: ['wagered', 'lifetime', 'gambled'], category: 'wallet',
   usage: 'net [@user]', description: 'How much you have ever gambled',
-  details: 'All-time totals across every game, duel and sports bet: amount gambled, number of bets, win rate, net profit or loss, best win and worst loss. Dollar values are from the time of each bet.',
+  details: 'A dashboard of all-time totals across every game, duel and sports bet: net profit or loss, amount wagered, win rate and rounds, a chart of your profit over time, and your daily results for each month (◀ ▶ to change month). Dollar values are from the time of each bet.',
   async run(ctx) {
     let target = ctx.user;
     if (ctx.args[0]) {
@@ -251,21 +308,49 @@ export const netCommand = {
     const u = ctx.store.peek(target.id);
     if (!u) return ctx.fail(`**${target.displayName ?? target.username}** hasn't played yet.`);
     const lt = lifetime(u);
+    const daily = dailyOf(u);
     ctx.store.dirty = true;
     const signed = (x) => (x > 0.004 ? `+${fmtUsd(x)}` : x < -0.004 ? `-${fmtUsd(-x)}` : fmtUsd(0));
     const rate = lt.bets ? Math.round((lt.wins / lt.bets) * 100) : 0;
-    return ctx.reply({
-      embeds: [makeEmbed({
+    const now = new Date();
+    let year = now.getUTCFullYear(), month = now.getUTCMonth();
+    const first = Object.keys(daily).sort()[0];
+    const firstYM = first ? Number(first.slice(0, 4)) * 12 + Number(first.slice(5, 7)) - 1 : year * 12 + month;
+    const nowYM = year * 12 + month;
+    const view = () => {
+      const png = renderNet({ lt, daily, year, month });
+      const e = makeEmbed({
         user: target,
-        title: `Gambled ${fmtUsd(lt.wagered)} total`,
         color: lt.net > 0.004 ? COLORS.win : lt.net < -0.004 ? COLORS.lose : COLORS.info,
-        description: [
-          `**${lt.bets.toLocaleString('en-US')}** bets · ${lt.wins.toLocaleString('en-US')} won · ${lt.losses.toLocaleString('en-US')} lost (${rate}% win rate)`,
-          `Net: ${lt.net > 0.004 ? '✅' : lt.net < -0.004 ? '❌' : '➖'} **${signed(lt.net)}**`,
-          `Best win ${signed(lt.best)} · Worst loss ${signed(lt.worst)}`,
-          `Tracking since ${discordTime(lt.since, 'D')}${lt.netResetAt ? ` · net reset ${discordTime(lt.netResetAt, 'D')}` : ''}`,
-        ].join('\n'),
-      })],
-    });
+        description: png ? `Best win ${signed(lt.best)} · Worst loss ${signed(lt.worst)} · tracking since ${discordTime(lt.since, 'D')}`
+          : [
+            `**${lt.bets.toLocaleString('en-US')}** bets · ${lt.wins.toLocaleString('en-US')} won · ${lt.losses.toLocaleString('en-US')} lost (${rate}% win rate)`,
+            `Wagered **${fmtUsd(lt.wagered)}** · Net **${signed(lt.net)}**`,
+            `Best win ${signed(lt.best)} · Worst loss ${signed(lt.worst)}`,
+            `Tracking since ${discordTime(lt.since, 'D')}`,
+          ].join('\n'),
+      });
+      if (png) e.setImage('attachment://net.png');
+      const ym = year * 12 + month;
+      const row = new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setCustomId('net_prev').setLabel('◀').setStyle(ButtonStyle.Secondary).setDisabled(ym <= firstYM),
+        new ButtonBuilder().setCustomId('net_now').setLabel('This month').setStyle(ButtonStyle.Secondary).setDisabled(ym === nowYM),
+        new ButtonBuilder().setCustomId('net_next').setLabel('▶').setStyle(ButtonStyle.Secondary).setDisabled(ym >= nowYM),
+      );
+      return { embeds: [e], components: png ? [row] : [], files: png ? [new AttachmentBuilder(png, { name: 'net.png' })] : [], attachments: [] };
+    };
+    const msg = await ctx.reply(view());
+    if (!msg?.createMessageComponentCollector) return;
+    const collector = msg.createMessageComponentCollector({ time: 3 * 60_000 });
+    collector.on('collect', safeHandler('net', async (i) => {
+      if (i.user.id !== ctx.user.id) return i.reply({ content: 'Run `!net` yourself.', flags: MessageFlags.Ephemeral });
+      const ym = (i.customId === 'net_prev' ? -1 : i.customId === 'net_next' ? 1 : 0) + year * 12 + month;
+      const to = i.customId === 'net_now' ? nowYM : Math.max(firstYM, Math.min(nowYM, ym));
+      year = Math.floor(to / 12); month = to % 12;
+      collector.resetTimer();
+      await i.update(view());
+    }));
+    collector.on('end', () => msg.edit({ components: [] }).catch(() => {}));
   },
 };
+

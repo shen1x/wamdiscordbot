@@ -5,20 +5,22 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ActionRowBuilder, AttachmentBuilder, ButtonBuilder, ButtonStyle, MessageFlags, StringSelectMenuBuilder } from 'discord.js';
-import { COINS, OWNER_IDS, PREFIX as P } from './config.js';
+import { COINS, OWNER_IDS, NO_BUY_IDS, PREFIX as P } from './config.js';
 import { isReleased } from './release.js';
 import { dec10 } from './live.js';
 import { COLORS, makeEmbed, fmtUsdShort as fmtUsd, coinAmount, safeHandler, scale, sleep, iconEmoji, iconEmojiData } from './util.js';
-import { charge, walletUsd, claimPrice, newClaimPrice, addTicket, ticketLabel } from './usernames.js';
-import { packCat, previewPackCat, tierValue, tierOfModel, isMythic, isXmas } from './cats.js';
+import { charge, walletUsd, claimPrice, newClaimPrice, addTicket, ticketLabel , spendableUsd } from './usernames.js';
+import { packCat, previewPackCat, tierValue, tierOfModel, isMythic, isXmas, kindOf } from './cats.js';
 import { renderCatCard, catNo } from './catchart.js';
+import { kindName } from './ribits.js';
 import { canvas, roundRect } from './canvas.js';
 import { BOOSTERS, giveVcBoost, giveDailyBoost } from './boosts.js';
 
 const DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'assets', 'packs');
 const M = 1_000_000;
-export const PAYBACK = 0.8;     // average pull ≈ 80% of the pack price
+export const PAYBACK = 0.65;    // average pull ≈ 65% of the pack price (every pack, coins scale to fit)
 const EXTRA_CAP = 0.45;         // tickets + cats may be at most this much of a pack's price on average (the rest is coins)
+const EXTRA_MULT = 1;           // every non-coin pull (boosters, tickets, cats, prizes) is this many times as likely (1 = normal)
 const OPEN_MS = { 1: 5_200, 5: 5_200, 10: 5_900 }; // how long the opening GIF plays before the reveal (5x/10x GIFs flip one by one)
 
 // Pull rarities (colour + label on the reveal card), lowest to highest.
@@ -50,18 +52,28 @@ export const PRIZES = {
 /** A one-time prize that someone already won (it can't be pulled again). Returns that win, or null. */
 export const prizeTaken = (store, id) => (PRIZES[id]?.once ? (store.data.packPrizes ?? []).find((x) => x.prize === id) ?? null : null);
 
+/** One-time: clear the recorded VC God win so it can be pulled one more time (then it locks again). */
+export function reopenVcGodOnce(store) {
+  if (store.data.vcgodReopened) return;
+  store.data.vcgodReopened = true;
+  const before = (store.data.packPrizes ?? []).length;
+  store.data.packPrizes = (store.data.packPrizes ?? []).filter((x) => x.prize !== 'vcgod');
+  store.dirty = true;
+  if (before !== store.data.packPrizes.length) console.log('[packs] VC God reopened — it can be pulled one more time.');
+}
+
 // Coin pulls for every pack (the Celestial layout, scaled to each pack's price): [weight, share of the price].
 // The weights share whatever is left after boosters/tickets/cats/prizes; the jackpot keeps an exact 1 in 220.
-const COIN_LAYOUT = [[25.6, 30.2 / 250], [14.3, 75.5 / 250], [7.6, 151 / 250], [5.29, 378 / 250]];
-const JACKPOT = [100 / 220, 1510 / 250];
+const COIN_LAYOUT = [[25.6, 2], [14.3, 4], [7.6, 8], [5.29, 15]]; // 2x, 4x, 8x and 15x the pack price
+const JACKPOT = [100 / 220, 50]; // 1 in 220 for 50x the pack price
 
 export const PACKS = [
   { id: 'common', name: 'Common Pack', price: 2 * M, extras: [[6, 'boost', 1], [5, 'name', 9], [2.5, 'cat', 'common']] },
   { id: 'rare', name: 'Rare Pack', price: 5 * M, extras: [[6, 'boost', 2], [5, 'name', 8], [1.5, 'cat', 'common'], [1.5, 'cat', 'uncommon']] },
   { id: 'epic', name: 'Epic Pack', price: 15 * M, extras: [[6, 'boost', 3], [4, 'name', 7], [2, 'name', 8], [1, 'name', 6], [0.3, 'name', 5], [2, 'cat', 'uncommon'], [2, 'cat', 'rare']] },
   { id: 'legendary', name: 'Legendary Pack', price: 40 * M, extras: [[6, 'boost', 4], [4, 'name', 6], [1.5, 'name', 5], [0.5, 'name', 4], [2, 'cat', 'rare'], [2, 'cat', 'epic'], [0.5, 'cat', 'legendary'], [0.1, 'cat', 'mythic']] },
-  { id: 'mythic', name: 'Mythic Pack', price: 100 * M, extras: [[6, 'boost', 5], [3, 'name', 5], [1.5, 'name', 4], [0.25, 'name', 3], [0.05, 'name', 2], [100 / 10000, 'prize', 'vcboss'], [100 / 5000, 'prize', 'nitro'], [2, 'cat', 'epic'], [2, 'cat', 'legendary'], [1, 'cat', 'mythic']] },
-  { id: 'celestial', name: 'Celestial Pack', price: 250 * M, extras: [[6, 'boost', 5], [3, 'name', 4], [0.5, 'name', 3], [0.25, 'name', 2], [100 / 25000, 'prize', 'vcgod'], [100 / 2500, 'prize', 'nitro'], [100 / 1000, 'cat', 'legendary'], [100 / 500, 'cat', 'mythic'], [100 / 777, 'cat', 'xmas']] },
+  { id: 'mythic', name: 'Mythic Pack', price: 100 * M, extras: [[6, 'boost', 5], [3, 'name', 5], [1.5, 'name', 4], [0.25, 'name', 3], [0.05, 'name', 2], [100 / 10000, 'prize', 'vcboss'], [100 / 5000, 'prize', 'nitro'], [2, 'cat', 'epic'], [2, 'cat', 'legendary'], [1, 'cat', 'mythic'], [1, 'cat', 'mythicribit']] },
+  { id: 'celestial', name: 'Celestial Pack', price: 250 * M, extras: [[6, 'boost', 5], [3, 'name', 4], [0.5, 'name', 3], [0.25, 'name', 2], [100 / 25000, 'prize', 'vcgod'], [100 / 2500, 'prize', 'nitro'], [100 / 1000, 'cat', 'legendary'], [100 / 500, 'cat', 'mythic'], [100 / 500, 'cat', 'mythicribit'], [100 / 500, 'cat', 'mythicdoll'], [100 / 777, 'cat', 'xmas']] },
 ];
 const extraValue = ([, kind, d]) => (kind === 'prize' || kind === 'boost' ? 0 : kind === 'name' ? newClaimPrice('x'.repeat(d)) : tierValue(d)); // odds are set with the Dec 10 name prices
 for (const p of PACKS) {
@@ -70,6 +82,7 @@ for (const p of PACKS) {
   p.png = path.join(DIR, `${p.id}.png`); // the sealed pack, shown after buying until it's opened
   // Tickets and cats keep their real value, so in cheap packs they can't come out as often: if they'd be worth more
   // than EXTRA_CAP of the price on average, their odds are lowered to fit (the odds shown in !packs are these).
+  p.extras = p.extras.map(([w, k, d]) => [w * EXTRA_MULT, k, d]);
   const rawEv = p.extras.reduce((t, e) => t + (e[0] / 100) * extraValue(e), 0);
   const fitTo = Math.min(1, (EXTRA_CAP * p.price) / rawEv);
   if (fitTo < 1) p.extras = p.extras.map(([w, k, d]) => [k === 'prize' || k === 'boost' ? w : +(w * fitTo).toFixed(3), k, d]); // prizes and boosters keep their exact odds
@@ -85,6 +98,12 @@ for (const p of PACKS) {
     // set amounts: the jackpot keeps its exact chance, the other coin pulls share the rest in the given ratios
     const left = 100 - extraW - (p.jackpot?.[0] ?? 0);
     const w = p.coins.reduce((t, c) => t + c[0], 0);
+    // Scale every coin prize (jackpot too) so the whole pack averages PAYBACK of its price, whatever the cats,
+    // tickets and boosters are worth. The shape stays the same: small / medium / big / huge / jackpot.
+    const coinEv = p.coins.reduce((t, [cw, usd]) => t + ((cw / w) * left / 100) * usd, 0) + (p.jackpot ? (p.jackpot[0] / 100) * p.jackpot[1] : 0);
+    const fit = Math.max(0.01, (PAYBACK * p.price - extraEv) / coinEv);
+    p.coins = p.coins.map(([cw, usd]) => [cw, Math.round(usd * fit)]);
+    if (p.jackpot) p.jackpot = [p.jackpot[0], Math.round(p.jackpot[1] * fit)];
     p.table = [...p.coins.map(([cw, usd]) => [(cw / w) * left, 'coins', usd]), ...(p.jackpot ? [[p.jackpot[0], 'coins', p.jackpot[1]]] : []), ...p.extras];
     continue;
   }
@@ -97,7 +116,7 @@ export const packById = (id) => PACKS.find((p) => p.id === String(id ?? '').toLo
 
 /** The rarity of a pull, by how it compares to the pack price. */
 function rarityOf(pack, kind, value, d) {
-  if (kind === 'cat' && (d === 'mythic' || d === 'xmas')) return 'mythic';
+  if (kind === 'cat' && (d === 'mythic' || d === 'mythicribit' || d === 'mythicdoll' || d === 'xmas')) return 'mythic';
   const x = value / pack.price;
   return x >= 8 ? 'celestial' : x >= 4 ? 'mythic' : x >= 2 ? 'legendary' : x >= 1 ? 'epic' : x >= 0.5 ? 'rare' : 'common';
 }
@@ -110,17 +129,121 @@ function giveCoins(store, market, uid, usd, preview = false) {
   return { coin, units, usd: market.usd(coin, units) };
 }
 
+// ── 2-letter tickets: after someone pulls one, they can't pull another until they've opened more than
+// TWO_LETTER_GAP more packs that can drop one (Mythic and Celestial). Counted per player in store.data.packOpens2L.
+const TWO_LETTER_GAP = Infinity; // Dec 11 owner request: one 2-letter ticket from packs, ever (was 100 packs)
+const canDrop2L = (pack) => pack.table.some((e) => e[1] === 'name' && e[2] === 2);
+const packOpens = (store, uid) => store.data.packOpens2L?.[uid] ?? 0;
+function twoLetterLocked(store, uid, pack) {
+  if (!canDrop2L(pack)) return false;
+  const opens = (store.data.packOpens2L ??= {});
+  opens[uid] = (opens[uid] ?? 0) + 1; // this pack counts
+  const locks = (store.data.twoLetterLock ??= {});
+  if (!store.data.twoLetterLockSeeded) {
+    // Players who already got a 2-letter name from a ticket start locked too.
+    store.data.twoLetterLockSeeded = true;
+    for (const [name, v] of Object.entries(store.data.usernames ?? {})) if (name.length === 2 && v?.how === 'ticket' && v.owner && locks[v.owner] == null) locks[v.owner] = 0;
+  }
+  return locks[uid] != null && opens[uid] - locks[uid] <= TWO_LETTER_GAP;
+}
+
+// ── Nitro: the same rule. After someone pulls Nitro, they can't pull it again until they've opened more than
+// NITRO_GAP more packs that can drop it (Mythic and Celestial). Counted in store.data.packOpensNitro.
+const NITRO_GAP = Infinity; // Dec 11 owner request: one Nitro from packs, ever (was 100 packs)
+function nitroLocked(store, uid, pack) {
+  if (!pack.table.some((e) => e[1] === 'prize' && e[2] === 'nitro')) return false;
+  const opens = (store.data.packOpensNitro ??= {});
+  opens[uid] = (opens[uid] ?? 0) + 1;
+  const locks = (store.data.nitroLock ??= {});
+  if (!store.data.nitroLockSeeded) {
+    // Players who already pulled Nitro start locked too.
+    store.data.nitroLockSeeded = true;
+    for (const w of store.data.packPrizes ?? []) if (w.prize === 'nitro' && w.user && locks[w.user] == null) locks[w.user] = 0;
+  }
+  return locks[uid] != null && opens[uid] - locks[uid] <= NITRO_GAP;
+}
+
+// ── Pull locks (Dec 11): after someone pulls a 3- or 4-letter username ticket, a Scared Cat, a Ribit, a Doll or a
+// Calm Dog from a pack, they can't pull that same kind again until they've opened more than PULL_GAP more packs
+// (any pack counts). Counted per player in store.data.packOpensAll; the count at each pull is in store.data.pullLocks.
+// Both are keyed by user ID, so !restore moves them to the new account with everything else.
+export const PULL_GAP = 100;
+const LOCK_KINDS = ['3l', '4l', 'cat', 'ribit', 'dog', 'doll'];
+// How many packs until each kind can be pulled again. Dec 11 owner request: cats, Ribits, Dolls and Calm Dogs are
+// once ever (like 2-letter tickets and Nitro); 3/4-letter tickets still unlock after 100 more packs.
+const GAP = { '3l': PULL_GAP, '4l': PULL_GAP, cat: Infinity, ribit: Infinity, dog: Infinity, doll: Infinity };
+export const LOCK_LABEL = { '3l': '3-letter ticket', '4l': '4-letter ticket', cat: 'Scared Cat', ribit: 'Ribit', dog: 'Calm Dog', doll: 'Doll' };
+const opensAll = (store, uid) => store.data.packOpensAll?.[uid] ?? 0;
+/** The kinds this player can't pull right now. */
+export function lockedKinds(store, uid) {
+  const locks = store.data.pullLocks?.[uid] ?? {};
+  const n = opensAll(store, uid);
+  return new Set(LOCK_KINDS.filter((k) => locks[k] != null && n - locks[k] <= GAP[k]));
+}
+/** Packs left until each locked kind can be pulled again: { cat: 37, … }. */
+export function lockLeft(store, uid) {
+  const locks = store.data.pullLocks?.[uid] ?? {};
+  const n = opensAll(store, uid);
+  return Object.fromEntries(LOCK_KINDS.filter((k) => locks[k] != null && n - locks[k] <= GAP[k]).map((k) => [k, GAP[k] + 1 - (n - locks[k])]));
+}
+/** One time: players who already pulled a cat, Ribit, Doll or Calm Dog from a pack before this rule are locked too. */
+function seedForeverLocks(store) {
+  if (store.data.pullLocksForeverSeeded) return;
+  store.data.pullLocksForeverSeeded = true;
+  const s = store.data.cats ?? {};
+  for (const c of [...(s.owned ?? []), ...(s.dropped ?? [])]) {
+    if (c?.how !== 'pack' || !c.owner || !c.model) continue;
+    const k = kindOf(c.model);
+    const l = ((store.data.pullLocks ??= {})[c.owner] ??= {});
+    if (l[k] == null) l[k] = 0;
+  }
+  store.dirty = true;
+}
+const lockKind = (store, uid, k) => { ((store.data.pullLocks ??= {})[uid] ??= {})[k] = opensAll(store, uid); store.dirty = true; };
+// Which kinds a cat pull from this tier can give: mythic/xmas tiers are only one kind, regular tiers are all four.
+const tierKinds = (d) => (d === 'mythic' || d === 'xmas' ? ['cat'] : d === 'mythicribit' ? ['ribit'] : d === 'mythicdoll' ? ['doll'] : ['cat', 'ribit', 'dog', 'doll']);
+
+// Owner request (Dec 11): these players can't pull 2-letter username tickets from packs at all.
+const NO_2L = new Set(['1578522725285105740']);
+const NO_PRIZES = new Set(['1548520077727371334']); // these players never pull Nitro, VC Boss or VC God
+
+// Owner requests (Dec 11): 384053772424445953's next pack pull, and 1105558999262310400's next two, is a 2-letter username ticket (once).
+const FORCED_PULLS = [
+  { id: '2l-384053772424445953-2026-12-11', uid: '384053772424445953', pick: ['name', 2] },
+  { id: '2l-1105558999262310400-a-2026-12-11', uid: '1105558999262310400', pick: ['name', 2] },
+  { id: '2l-1105558999262310400-b-2026-12-11', uid: '1105558999262310400', pick: ['name', 2] },
+];
+
 /** Rolls and gives one pull from `pack`. Returns what was pulled. With `preview` (owner test opens) nothing is given:
  *  no coins, no username, and no cat is taken from the supply. */
 export function pull(store, market, uid, pack, preview = false) {
-  const table = pack.table.filter((e) => !(e[1] === 'prize' && prizeTaken(store, e[2])) && !(e[2] === 'xmas' && !dec10())); // one-time prizes already won are gone; Xmas cats wait for the Dec 10 release
+  const lockedOut2L = !preview && twoLetterLocked(store, uid, pack);
+  const lockedOutNitro = !preview && nitroLocked(store, uid, pack);
+  if (!preview) { (store.data.packOpensAll ??= {})[uid] = opensAll(store, uid) + 1; store.dirty = true; } // every pack counts
+  if (!preview) seedForeverLocks(store);
+  const block = preview ? new Set() : lockedKinds(store, uid);
+  const table = pack.table.filter((e) => !(e[1] === 'prize' && prizeTaken(store, e[2])) && !(e[2] === 'xmas' && !dec10()) // one-time prizes already won are gone; Xmas cats wait for the Dec 10 release
+    && !(lockedOut2L && e[1] === 'name' && e[2] === 2) // just pulled a 2-letter ticket: none until 100 more packs
+    && !(NO_2L.has(uid) && e[1] === 'name' && e[2] === 2) // owner request: these players never pull 2-letter tickets
+    && !(NO_PRIZES.has(uid) && e[1] === 'prize') // owner request: these players never pull Nitro, VC Boss or VC God
+    && !(lockedOutNitro && e[1] === 'prize' && e[2] === 'nitro') // same for Nitro
+    && !(e[1] === 'name' && (e[2] === 3 || e[2] === 4) && block.has(`${e[2]}l`)) // and for 3/4-letter tickets
+    && !(e[1] === 'cat' && tierKinds(e[2]).every((k) => block.has(k)))); // and cats/Ribits/Dolls/Calm Dogs
   const total = table.reduce((t, e) => t + e[0], 0);
   let r = Math.random() * total, pick = table[0];
   for (const e of table) { if ((r -= e[0]) <= 0) { pick = e; break; } }
+  // One-time owner picks: the player's next real pull is set (used once, remembered in data.json).
+  if (!preview) {
+    const done = (store.data.forcedPullsDone ??= []);
+    const f = FORCED_PULLS.find((x) => x.uid === uid && !done.includes(x.id));
+    if (f) { pick = [0, ...f.pick]; done.push(f.id); store.dirty = true; console.log(`[packs] forced pull ${f.id} used`); }
+  }
   const [, kind, d] = pick;
   if (kind === 'name') {
     // A username ticket: the next claim of a name this long is free (once).
     if (!preview) addTicket(store, uid, d);
+    if (!preview && d === 2) (store.data.twoLetterLock ??= {})[uid] = packOpens(store, uid);
+    if (!preview && (d === 3 || d === 4)) lockKind(store, uid, `${d}l`);
     const usd = claimPrice('x'.repeat(d));
     return { kind: 'ticket', len: d, usd, rarity: rarityOf(pack, 'name', usd) };
   }
@@ -134,10 +257,12 @@ export function pull(store, market, uid, pack, preview = false) {
   }
   if (kind === 'prize') {
     if (!preview) (store.data.packPrizes ??= []).push({ t: Date.now(), user: uid, prize: d, pack: pack.id });
+    if (!preview && d === 'nitro') (store.data.nitroLock ??= {})[uid] = store.data.packOpensNitro?.[uid] ?? 0;
     return { kind: 'prize', prize: d, usd: 0, rarity: 'celestial' };
   }
   if (kind === 'cat') {
-    const cat = preview ? previewPackCat(store, d) : packCat(store, uid, d);
+    const cat = preview ? previewPackCat(store, d) : packCat(store, uid, d, block);
+    if (cat && !preview) lockKind(store, uid, kindOf(cat.model));
     if (cat) return { kind: 'cat', cat, usd: cat.price, rarity: rarityOf(pack, 'cat', cat.price, tierOfModel(cat.model)) };
     const c = giveCoins(store, market, uid, tierValue(d), preview);
     return { kind: 'coins', ...c, rarity: rarityOf(pack, 'coins', c.usd) };
@@ -158,11 +283,13 @@ function oddsLines(pack, store) {
     if (kind === 'boost') { const b = BOOSTERS[d]; lines.push(`🚀 **Booster** ${pct(w)} · ${b.mult}x VC & chat rewards for ${b.hours}h, or +${Math.round(b.daily * 100)}% on your next \`${P}daily\``); continue; }
     if (kind === 'prize') {
       const won = store && prizeTaken(store, d);
-      lines.push(won ? `🏆 ~~${PRIZES[d].name}~~ · **already won** by <@${won.user}>` : `🏆 **${PRIZES[d].name}** ${pct(w)}${PRIZES[d].once ? ' · **only 1 exists**' : ''}`);
+      lines.push(won ? `🏆 ~~${PRIZES[d].name}~~ · **already won** by <@${won.user}>` : `🏆 **${PRIZES[d].name}** ${pct(w)}${PRIZES[d].once ? ' · **only 1 exists**' : ''}${d === 'nitro' ? ' · you can only pull it once' : ''}`);
       continue;
     }
     lines.push(kind === 'name'
-      ? `🎟️ **${ticketLabel(d)} username ticket** ${pct(w)} · ${d === 2 ? '**the only way to claim a 2-letter name**' : `a free ${ticketLabel(d)} claim (normally ${fmtUsd(claimPrice('x'.repeat(d)))})`}`
+      ? `🎟️ **${ticketLabel(d)} username ticket** ${pct(w)} · ${d === 2 ? `**the only way to claim a 2-letter name** · you can only pull one` : `a free ${ticketLabel(d)} claim (normally ${fmtUsd(claimPrice('x'.repeat(d)))})`}`
+      : d === 'mythicribit' ? `🐸 **Mythic Ribit** ${pct(w)} · ~${fmtUsd(tierValue(d))}`
+      : d === 'mythicdoll' ? `🪡 **Mythic Doll** ${pct(w)} · ~${fmtUsd(tierValue(d))}`
       : `${d === 'xmas' ? '🎄' : '🐱'} **${d === 'mythic' ? 'Mythic' : d === 'xmas' ? 'Xmas' : d[0].toUpperCase() + d.slice(1)} Scared Cat** ${pct(w)} · ~${fmtUsd(tierValue(d))}`);
   }
   return lines;
@@ -172,11 +299,17 @@ function shopEmbed(store, user, sel, note) {
   const desc = sel
     ? [`### ${packIcon(sel.id)} ${sel.name} · ${fmtUsd(sel.price)}`, ...oddsLines(sel, store), '', `-# One pull per pack. On average a pack pays back about ${Math.round(PAYBACK * 100)}% of its price. Cats are brand new, never from the shop.`]
     : ['Pick a pack below to see what can come out of it.', `-# Paid from your biggest coins. \`${P}pack open <name>\` opens one straight away.`];
+  if (sel) desc.push(`-# You can only pull **one** 2-letter ticket, Nitro, Scared Cat, Ribit, Doll and Calm Dog from packs. After a 3/4-letter ticket you can't pull that kind again until you've opened ${PULL_GAP} more packs.`);
+  if (user) {
+    const left = lockLeft(store, user.id);
+    const ks = Object.keys(left);
+    // (the "🔒 Locked for you" line is hidden: owner request, Dec 11)
+  }
   if (note) desc.unshift(note, '');
   return makeEmbed({ user, title: '🎁 Packs', color: sel?.color ?? COLORS.info, description: desc.join('\n') });
 }
 
-export const AMOUNTS = [1, 5, 10];
+export const AMOUNTS = [1, 5, 10, 100];
 const a_an = (name) => (/^[AEIOU]/.test(name) ? 'an' : 'a');
 const qtyName = (pack, n) => (n === 1 ? `${a_an(pack.name)} ${pack.name}` : `${n} ${pack.name}s`);
 
@@ -208,16 +341,18 @@ async function revealMany(user, pack, gots, free = false) {
   const best = gots.reduce((a, b) => (pullScore(b) > pullScore(a) ? b : a));
   const total = gots.reduce((t, g) => t + g.usd, 0);
   const paid = pack.price * gots.length;
-  const lines = gots.map((g, k) => `\`${String(k + 1).padStart(2)}\` ${pullLine(g)}${g === best ? ' ⭐' : ''}`);
+  // Up to 10 packs: every pull listed. More (100×): a summary, the best pulls listed, the rest added up.
+  const lines = gots.length <= 10 ? gots.map((g, k) => `\`${String(k + 1).padStart(2)}\` ${pullLine(g)}${g === best ? ' ⭐' : ''}`) : bigSummary(gots, best);
   const desc = [
     `${gots.length}× ${pack.name} (${free ? 'free: owner testing' : fmtUsd(paid)})`, '',
     ...lines, '',
     `**Total: ${fmtUsd(total)}**${free ? '' : ` · ${total >= paid ? '📈' : '📉'} ${total >= paid ? '+' : '-'}${fmtUsd(Math.abs(total - paid))}`}`,
-    free ? '-# 🧪 Owner test: this is what you would have pulled. Nothing was added to your account.' : `-# Coins are in your wallet, tickets on \`${P}usernames\`, cats in \`${P}cats\`.`,
+    free ? '-# 🧪 Owner test: this is what you would have pulled. Nothing was added to your account.' : `-# Coins are in your wallet, tickets on \`${P}usernames\`, cats, Ribits, Dolls & Calm Dogs in \`${P}inv\`.`,
   ];
   const files = [];
   const embed = makeEmbed({ user, color: r.color, title: `${packIcon(pack.id)} ${gots.length}× ${pack.name} opened!${free ? ' (test)' : ''}`, description: desc.join('\n') });
-  const card = await revealGrid(pack, gots, best).catch((err) => { console.warn('[packs] grid picture failed:', err.message); return null; });
+  const top = gots.length <= 10 ? null : gots.map((g, k) => [g, k + 1]).sort((a, b) => pullScore(b[0]) - pullScore(a[0])).slice(0, 10);
+  const card = await (top ? revealGrid(pack, top.map((x) => x[0]), best, top.map((x) => x[1])) : revealGrid(pack, gots, best)).catch((err) => { console.warn('[packs] grid picture failed:', err.message); return null; });
   if (card) { files.push(new AttachmentBuilder(card, { name: 'reveal.png' })); embed.setImage('attachment://reveal.png'); }
   if (best.kind === 'cat') { try { files.push(new AttachmentBuilder(renderCatCard(best.cat), { name: 'cat.png' })); embed.setThumbnail('attachment://cat.png'); } catch {} }
   return { embeds: [embed], files, components: againRows(pack, free), attachments: [] };
@@ -255,8 +390,8 @@ async function revealPayload(user, pack, got, free = false) {
   }
   if (got.kind === 'cat') {
     const tier = isMythic(got.cat) ? 'Mythic' : isXmas(got.cat) ? 'Xmas' : tierOfModel(got.cat.model);
-    text = `Scared Cat **#${catNo(got.cat.number)} ${got.cat.model}** (${tier}) · ${got.cat.backdrop} · ${got.cat.symbol}\nWorth **${fmtUsd(got.cat.price)}** · it's in \`${P}cats\`.`;
-    big = `#${catNo(got.cat.number)} ${got.cat.model}`; small = `${tier[0].toUpperCase() + tier.slice(1)} Scared Cat · ${fmtUsd(got.cat.price)}`;
+    text = `${kindName(got.cat)} **#${catNo(got.cat.number)} ${got.cat.model}** (${tier}) · ${got.cat.backdrop} · ${got.cat.symbol}\nWorth **${fmtUsd(got.cat.price)}** · it's in your inventory (\`${P}inv\`).`;
+    big = `#${catNo(got.cat.number)} ${got.cat.model}`; small = `${tier[0].toUpperCase() + tier.slice(1)} ${kindName(got.cat)} · ${fmtUsd(got.cat.price)}`;
     try { files.push(new AttachmentBuilder(renderCatCard(got.cat), { name: 'cat.png' })); } catch {}
   }
   if (free) text = text.replace(/\n-# It's in[^\n]*|\n-# An owner has been told[^\n]*|· it's in `[^`]+`\./g, '') + '\n-# 🧪 Owner test: this is what you would have pulled. Nothing was added to your account.';
@@ -311,7 +446,27 @@ function shortPull(g) {
 }
 
 /** 5x / 10x: every pack's reveal card in a grid (same layout as the opening GIF), each with its own pull. */
-async function revealGrid(pack, gots, best) {
+/** The 100× summary: what came out, grouped, with the 10 best pulls listed by pack number. */
+function bigSummary(gots, best) {
+  const n = (f) => gots.filter(f).length;
+  const sum = (f) => gots.filter(f).reduce((t, g) => t + g.usd, 0);
+  const out = [];
+  const coins = n((g) => g.kind === 'coins');
+  if (coins) out.push(`💰 **${coins}×** coins · ${fmtUsd(sum((g) => g.kind === 'coins'))}`);
+  const boosts = n((g) => g.kind === 'boost');
+  if (boosts) out.push(`🚀 **${boosts}×** booster${boosts === 1 ? '' : 's'}`);
+  const lens = [...new Set(gots.filter((g) => g.kind === 'ticket').map((g) => g.len))].sort((a, b) => a - b);
+  for (const len of lens) { const k = n((g) => g.kind === 'ticket' && g.len === len); out.push(`🎟️ **${k}×** ${ticketLabel(len)} ticket${k === 1 ? '' : 's'}${len === 2 ? ' (unlocks a 2-letter name!)' : ''}`); }
+  const cats = n((g) => g.kind === 'cat');
+  if (cats) out.push(`🐱 **${cats}×** cats, Ribits, Dolls & Calm Dogs · ${fmtUsd(sum((g) => g.kind === 'cat'))}`);
+  for (const g of gots.filter((x) => x.kind === 'prize')) out.push(pullLine(g));
+  out.push('', '**Best pulls**');
+  gots.map((g, k) => [g, k + 1]).filter(([g]) => (g.kind !== 'coins' && g.kind !== 'boost') || g === best).sort((a, b) => pullScore(b[0]) - pullScore(a[0])).slice(0, 10)
+    .forEach(([g, k]) => out.push(`\`#${String(k).padStart(3)}\` ${pullLine(g)}${g === best ? ' ⭐' : ''}`));
+  return out;
+}
+
+async function revealGrid(pack, gots, best, nums = null) {
   if (!canvas) return null;
   const file = path.join(DIR, `reveal_${pack.id}.png`);
   if (!fs.existsSync(file)) return null;
@@ -359,7 +514,7 @@ async function revealGrid(pack, gots, best) {
     const isBest = gots[idx] === best;
     ctx.font = `800 ${Math.round(top * 0.62)}px CrashBold`;
     ctx.lineWidth = 3;
-    const tag = `${isBest ? '⭐ ' : ''}#${idx + 1}`;
+    const tag = `${isBest ? '⭐ ' : ''}#${nums ? nums[idx] : idx + 1}`;
     ctx.strokeText(tag, x + tw / 2, y - top / 2 + 2); ctx.fillStyle = isBest ? '#ffd54a' : '#d9dde5'; ctx.fillText(tag, x + tw / 2, y - top / 2 + 2);
   });
   return c.toBuffer('image/png');
@@ -382,11 +537,12 @@ async function tellPrize(client, user, pack, prize) {
 }
 
 function buyPacks(store, market, user, pack, n = 1, client = null) {
+  if (NO_BUY_IDS.has(user.id)) return { error: "You're not allowed to buy packs." };
   if (opening.has(user.id)) return { error: 'Your last pack is still opening.' };
   const free = freeFor(store, user.id);
   const cost = pack.price * n;
   if (!free) {
-    if (walletUsd(store, market, user.id) < cost - 0.005) return { error: `${qtyName(pack, n)} cost${n === 1 ? 's' : ''} **${fmtUsd(cost)}** and your wallet is worth ${fmtUsd(walletUsd(store, market, user.id))}.` };
+    if (spendableUsd(store, market, user.id) < cost - 0.005) return { error: `${qtyName(pack, n)} cost${n === 1 ? 's' : ''} **${fmtUsd(cost)}** and you have ${fmtUsd(spendableUsd(store, market, user.id))} (wallet + vault).` };
     if (!charge(store, market, user.id, cost)) return { error: `${qtyName(pack, n)} cost${n === 1 ? 's' : ''} **${fmtUsd(cost)}**.` };
   }
   const gots = Array.from({ length: n }, () => pull(store, market, user.id, pack, free)); // owner tests give nothing
@@ -463,9 +619,9 @@ export const _revealManyForTest = (...a) => revealMany(...a);
 export const _sealedForTest = (...a) => sealedPayload(...a);
 export const packsCommand = {
   name: 'packs', aliases: ['pack'], category: 'shop', held: 'packs', // owners only until !release packs
-  usage: 'packs · pack open <common|rare|epic|legendary|mythic|celestial> [5|10]',
+  usage: 'packs · pack open <common|rare|epic|legendary|mythic|celestial> [5|10|100]',
   description: 'Open packs for coins, usernames and Scared Cats',
-  details: `\`${P}packs\` shows the six packs: ${PACKS.map((p) => `**${p.name.replace(' Pack', '')}** ${fmtUsd(p.price)}`).join(' · ')}. Pick one to see its odds, then **Buy & Open**: the pack plays its animation and you see what you pulled.\nEach pack is **one pull**: coins, a **booster** (VC & chat rewards ×2–×5 for a few hours, or +25–55% on your next daily), a **username ticket** (a free claim of that length; shorter = rarer), or a brand-new **Scared Cat** (never one from the shop). Bigger packs have better odds, and the Legendary, Mythic and Celestial packs can pull a **Mythic** cat. On average a pack pays back about ${Math.round(PAYBACK * 100)}% of its price.\nOpen **1, 5 or 10** at a time: 5× and 10× open together with one animation and list every pull. \`${P}pack open epic\` (or \`${P}pack open epic 10\`) skips the menu.`,
+  details: `\`${P}packs\` shows the six packs: ${PACKS.map((p) => `**${p.name.replace(' Pack', '')}** ${fmtUsd(p.price)}`).join(' · ')}. Pick one to see its odds, then **Buy & Open**: the pack plays its animation and you see what you pulled.\nEach pack is **one pull**: coins, a **booster** (VC & chat rewards ×2–×5 for a few hours, or +25–55% on your next daily), a **username ticket** (a free claim of that length; shorter = rarer), or a brand-new **Scared Cat** (never one from the shop). Bigger packs have better odds, and the Legendary, Mythic and Celestial packs can pull a **Mythic** cat. On average a pack pays back about ${Math.round(PAYBACK * 100)}% of its price.\nOpen **1, 5, 10 or 100** at a time: they open together with one animation. Up to 10 lists every pull; 100× adds everything up and shows the 10 best. \`${P}pack open epic\` (or \`${P}pack open epic 100\`) skips the menu.`,
   async run(ctx) {
     const { store, market, user } = ctx;
     if (!isReleased(store, 'packs') && !OWNER_IDS.has(user.id)) return ctx.fail('Packs are coming soon!');

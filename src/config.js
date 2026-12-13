@@ -5,6 +5,9 @@ export const PREFIX = '!';
 // Discord user IDs allowed to use owner-only commands like ,add
 export const OWNER_IDS = new Set(['1578401174858498130', '1539451674576551946', '1548520077727371334', '384053772424445953', '1300235956078510121', '1539764051242918069']);
 
+// Accounts blocked from buying items in the shop (!shop) and from buying packs (!packs).
+export const NO_BUY_IDS = new Set(['1105558999262310400']);
+
 // The only Discord user IDs allowed to use ,disable / !enable / !disabled.
 // Can use !wipe besides the owners.
 export const WIPE_IDS = new Set([...OWNER_IDS, '1539764051242918069', '1548520077727371334']);
@@ -15,7 +18,7 @@ export const NO_NAME_CAP_IDS = new Set();
 export const BAN_IDS = new Set([...OWNER_IDS, '1539764051242918069']);
 // Who can use !verify / !unverify.
 export const VERIFY_IDS = new Set(['1539451674576551946']);
-export const ADD_IDS = new Set(['1539451674576551946', '1578401174858498130']); // only these two can use !add
+export const ADD_IDS = new Set(['1539451674576551946', '1578401174858498130']); // only these two can use !add (turned back on Dec 11)
 export const DISABLE_ADMIN_IDS = new Set(['1539451674576551946', '1539764051242918069', '1548520077727371334']);
 
 // The "house" account used to receive !rat shop and !malware shop purchases. Turned off: purchases now just

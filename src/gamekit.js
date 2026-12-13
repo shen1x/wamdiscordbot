@@ -6,6 +6,7 @@ import {
   COLORS, makeEmbed, fmtAmount, fmtUsd, coinImage, coinAmount, coinAmountSigned, parseAmount, resolveCoin, outcomeBlock,
 } from './util.js';
 import { recordBet } from './history.js';
+import { freeGame, noteSkipped } from './freeplay.js';
 
 export const COIN_LIST = Object.keys(COINS).map((s) => `\`${s.toLowerCase()}\``).join(' ');
 export const AMOUNT_HELP = 'Use coins like `0.01` or `250`, dollars like `$10`, `1k` or `2.5m`, or `half` / `all`.';
@@ -180,6 +181,7 @@ export async function takeBet(ctx, coin, text) {
     await ctx.fail(text ? `\`${text}\` isn't a valid amount (or it's too small). ${AMOUNT_HELP}` : `How much do you want to bet? ${AMOUNT_HELP}`);
     return null;
   }
+  if (freeGame(ctx.user.id, ctx.command?.name)) { ctx.walletAllIn = false; noteSkipped(ctx, bet); return bet; } // free play: nothing is taken
   if (ctx.walletAllIn && isAllIn(text)) return takeWholeWallet(ctx, coin);
   if (isAllIn(text) && bet <= balance && !(await confirmAllIn(ctx, coin, bet))) return null;
   if (!ctx.store.take(ctx.user.id, coin, bet)) {
@@ -200,8 +202,11 @@ export const pendingEmbed = (ctx, game, title, text, coin) =>
 
 /** Compact result card: the outcome line and the new balance. Payout must already be paid. */
 export function resultEmbed(ctx, { game, title, description, coin, bet, payout }) {
+  const bonusBefore = ctx.vaultBonus ?? 0;
   recordBet(ctx, game, coin, bet, payout);
-  const { head, line } = outcomeBlock({ coin, bet, payout, balance: ctx.store.get(ctx.user.id, coin), market: ctx.market, all: ctx.allIn?.settled });
+  const bonus = (ctx.vaultBonus ?? 0) - bonusBefore; // vault interest paid on this win (see vaultboost.js)
+  const { head, line: outLine } = outcomeBlock({ coin, bet, payout, balance: ctx.store.get(ctx.user.id, coin), market: ctx.market, all: ctx.allIn?.settled });
+  const line = bonus > 0 ? `${outLine}\n-# 🏦 +${fmtUsd(bonus)} vault interest` : outLine;
   return makeEmbed({
     user: ctx.user, title, color: COINS[coin].color, icon: game, thumbnail: coinImage(coin),
     description: `${head}\n${description}\n${line}`,

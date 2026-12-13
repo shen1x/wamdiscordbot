@@ -28,7 +28,7 @@ const colorOf = (n) => (n === 0 ? C.green : RED.has(n) ? C.red : C.black);
 
 // ───────────── Wheel ─────────────
 
-function drawWheel(ctx, cx, cy, ballAngle) {
+function drawWheel(ctx, cx, cy, ballAngle, ballR = null) {
   const R1 = 160; // outer edge of the numbers
   const R2 = 128; // numbers → pockets
   const R3 = 100; // pockets → centre
@@ -104,7 +104,7 @@ function drawWheel(ctx, cx, cy, ballAngle) {
 
   // ball
   if (ballAngle != null) {
-    const br = R2 - 14;
+    const br = ballR ?? R2 - 14;
     const bx = cx + Math.cos(ballAngle) * br;
     const by = cy + Math.sin(ballAngle) * br;
     ctx.save();
@@ -211,7 +211,14 @@ function drawTable(ctx, top, pick, result) {
  * @param {{text:string, won:boolean}|null} o.outcome
  * @returns {Buffer|null}
  */
-export function renderRoulette({ pick, result, ballAngle, outcome }) {
+export function renderRoulette(o) {
+  const c = drawRoulette(o);
+  return c ? c.toBuffer('image/png') : null;
+}
+
+/** Same picture as a canvas. `wheelAngle` turns the wheel (the ball angle is where it is on screen);
+ *  `ballR` is how far out the ball is (it starts on the outer track and drops into the pocket). */
+export function drawRoulette({ pick, result, ballAngle, outcome, wheelAngle = 0, ballR = null }) {
   if (!canvas) return null;
   const c = canvas.createCanvas(W, H);
   const ctx = c.getContext('2d');
@@ -221,7 +228,11 @@ export function renderRoulette({ pick, result, ballAngle, outcome }) {
   roundRect(ctx, 8, 8, W - 16, 438, 10);
   ctx.fillStyle = C.panel;
   ctx.fill();
-  drawWheel(ctx, W / 2, 228, ballAngle);
+  if (wheelAngle) {
+    ctx.save(); ctx.translate(W / 2, 228); ctx.rotate(wheelAngle); ctx.translate(-W / 2, -228);
+    drawWheel(ctx, W / 2, 228, ballAngle == null ? null : ballAngle - wheelAngle, ballR);
+    ctx.restore();
+  } else drawWheel(ctx, W / 2, 228, ballAngle, ballR);
 
   // Result badge (top left) once the ball has landed
   if (result != null) {
@@ -253,5 +264,43 @@ export function renderRoulette({ pick, result, ballAngle, outcome }) {
   ctx.fill();
   drawTable(ctx, 518, String(pick), result);
 
-  return c.toBuffer('image/png');
+  return c;
+}
+
+// ── Live "video": the spin as a GIF ──
+import { makePalette, encodeGif } from './gif.js';
+const GW = 560, GH = Math.round((H * 560) / W);
+/**
+ * A GIF of the wheel turning one way and the ball the other, slowing down, the ball dropping in and landing in
+ * number `n`. Plays once. Returns { gif, ms, wheelEnd } (wheelEnd: the wheel's final turn, for the result picture).
+ */
+export function renderRouletteClip({ pick, n, ms = 3400, fps = 13, seed = Math.random() }) {
+  if (!canvas) return null;
+  const small = canvas.createCanvas(GW, GH);
+  const g = small.getContext('2d');
+  const TAU = Math.PI * 2;
+  const wheelEnd = seed * TAU;                       // where the wheel stops
+  const wheelStart = wheelEnd - TAU * 1.2;           // turns clockwise ~1.2 times
+  const ballEnd = pocketAngle(n) + wheelEnd;         // on screen: the pocket, after the wheel's turn
+  const ballStart = ballEnd + TAU * 3.4;             // ball runs the other way ~3.4 times
+  const frames = [];
+  const count = Math.round((ms / 1000) * fps);
+  for (let k = 0; k <= count; k++) {
+    const t = k / count;
+    const ease = 1 - (1 - t) ** 3;                   // fast, then slowing down
+    const drop = Math.max(0, Math.min(1, (t - 0.62) / 0.3)); // ball drops from the outer track into the pocket
+    g.drawImage(drawRoulette({
+      pick, result: null, outcome: null,
+      wheelAngle: wheelStart + (wheelEnd - wheelStart) * (1 - (1 - t) ** 2),
+      ballAngle: ballStart + (ballEnd - ballStart) * ease,
+      ballR: 152 - drop * (152 - 114) + (drop > 0 && drop < 1 ? Math.sin(drop * Math.PI * 3) * 4 : 0), // a little bounce
+    }), 0, 0, GW, GH);
+    frames.push(new Uint8ClampedArray(g.getImageData(0, 0, GW, GH).data));
+  }
+  for (let k = 0; k < Math.round(fps * 0.3); k++) frames.push(frames[frames.length - 1]); // settle
+  const palette = makePalette(frames[Math.floor(frames.length / 2)]);
+  // only the wheel moves: after the first frame just that square is sent
+  const sc = GW / W, r = 172;
+  const rect = { x: Math.floor((W / 2 - r) * sc), y: Math.floor((228 - r) * sc), w: Math.ceil(2 * r * sc), h: Math.ceil(2 * r * sc) };
+  return { gif: encodeGif(GW, GH, frames, 1000 / fps, palette, rect), ms: (frames.length * 1000) / fps, wheelEnd };
 }

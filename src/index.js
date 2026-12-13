@@ -5,6 +5,9 @@ import { randInt, scale } from './util.js';
 import { Store } from './store.js';
 import { Market } from './market.js';
 import { lookup, canSee } from './commands.js';
+import { startForex } from './forex.js';
+import { startStocks, noteChat } from './stocks.js';
+import { startLottery } from './lottery.js';
 import { errorEmbed } from './util.js';
 import { syncCoinEmojis } from './emojis.js';
 import { refundOpenDuels } from './duel.js';
@@ -18,6 +21,9 @@ import { resetScanOnce } from './activity.js';
 import { setDec10 } from './live.js';
 import { sendResetDMs, sendXmasDMs } from './notice.js';
 import { initVerified } from './verify.js';
+import { initStars } from './star.js';
+import { dropShortNames } from './dropnames.js';
+import { rollbackBalances } from './rollback.js';
 import { resetNamesOnce } from './usernames.js';
 import { tickVoice, VC, handleNotifyAsk } from './voice.js';
 import { countMessage } from './chat.js';
@@ -25,6 +31,16 @@ import { handleGiftOpen } from './giftopen.js';
 import { checkSeason, syncRanks, fixSeasonOnce } from './ranked.js';
 import { loadBans, isBanned, BANNED_TEXT } from './bans.js';
 import { restock } from './cats.js';
+import { handleJobButton, payJobs } from './jobs.js';
+import { resetVaultsOnce, freeResetAllOnce, remindFreeResetOnce, handleVaultButton } from './vault.js';
+import { reopenVcGodOnce } from './packs.js';
+import { enforceWalletCap } from './walletcap.js';
+import { handleRatClearButton } from './rat.js';
+import { handleLoanButton, loanTick } from './loans.js';
+import { handleCallButton } from './callers.js';
+import { handleHackButton } from './hacker.js';
+import { onGuildGone } from './rewardpause.js';
+// DM auto-deletion is disabled; clearAllBotDMs is still used by the manual !cleardms command (in commands.js).
 
 const { DISCORD_TOKEN, DATA_FILE = 'data.json' } = process.env;
 if (!DISCORD_TOKEN || DISCORD_TOKEN.startsWith('paste-')) {
@@ -34,7 +50,9 @@ if (!DISCORD_TOKEN || DISCORD_TOKEN.startsWith('paste-')) {
 
 const store = new Store(DATA_FILE);
 loadBans(store); // !ban list
+// DM auto-deletion is OFF (installDmReap not called), so the bot no longer tracks or auto-deletes any DMs.
 const market = new Market(store);
+rollbackBalances(store, DATA_FILE); // one-time: wallets back to the 5:52 PM backup (src/rollback.js), before any refunds
 // Crash protection: give back everything that was in play when the bot stopped, and queue the messages
 // (saved, so they still go out if the bot crashes again before it logs in).
 queueRefundNotices(store, refundOpenDuels(store)); // duels interrupted by a restart
@@ -43,7 +61,12 @@ queueRefundNotices(store, refundHeldBets(store));  // every other game
 store.flush();
 startHeartbeat(store);
 setDec10(!!store.data.released?.dec10); // the Dec 10 update is held until !release all
-initVerified(store);     // verified badges after verified players' names
+initVerified(store);
+initStars(store);       // star badges after starred players' names
+dropShortNames(store);  // one-time: every 2-letter username goes back to unclaimed (src/dropnames.js)     // verified badges after verified players' names
+resetVaultsOnce(store); // one-time: close a player's vaults (coins go back to their wallet) so they can make a new one
+reopenVcGodOnce(store); // one-time: let VC God be pulled one more time
+store.afterCredit = (id) => enforceWalletCap(store, id, client); // wallet cap: overflow auto-moves into the player's vault (or nudges them to make one)
 migrateRat(store);      // one-time reset of old rat cooldowns
 wipeRatsOnce(store);    // one-time (after !release all): remove everyone's miners, miner tiers, Silent Rat and antivirus
 resetNamesOnce(store);  // one-time (on the next start): the username removals
@@ -148,6 +171,11 @@ client.once(Events.ClientReady, async (c) => {
   c.user.setPresence({ activities: [{ name: `${PREFIX}help`, state: `${PREFIX}help`, type: ActivityType.Custom }], status: "online" });
   await refreshPrices();
   setInterval(refreshPrices, PRICE_REFRESH_MS);
+  // Forex (!fx, owners only for now): simulated prices around the real exchange rates, plus liquidations.
+  try { startForex({ store, market, client }); } catch (err) { console.error('[fx] start error:', err); }
+  try { startStocks({ store, client }); } catch (err) { console.error('[stocks] start error:', err); }
+  // Lottery (!lottery): draws a winner every 12 hours, then starts a new round.
+  try { startLottery({ store, market, client }); } catch (err) { console.error('[lottery] start error:', err); }
 
   // Settle sports bets whose games have finished (now, then every 2 minutes).
   const settle = () => settleSportsBets({ store, market, client }).catch((err) => console.error('[sports] settle error:', err));
@@ -172,6 +200,12 @@ client.once(Events.ClientReady, async (c) => {
   const catTick = () => { try { restock(store); } catch (err) { console.error('[cats] drop error:', err); } };
   catTick();
   setInterval(catTick, 30_000);
+
+  // One-time: flag every vault owner for a free reset (new vault, old money carried over), then DM them slowly
+  // in the background (that DM is not auto-deleted).
+  try { freeResetAllOnce(store); } catch (err) { console.error('[vault] free-reset-all error:', err); }
+  remindFreeResetOnce(store, client).catch((err) => console.error('[vault] free-reset reminder error:', err));
+  // DM auto-deletion is OFF. The sweeper and the one-time purge are disabled; !cleardms stays for manual use.
 
   console.log(`Logged in as ${c.user.tag}. Casino is open! Prefix: ${PREFIX}`);
 });
@@ -242,7 +276,24 @@ const bannedTap = (i) => i.reply({ content: BANNED_TEXT, flags: 64 }).catch(() =
 const isGlobalButton = (i) => i.isButton?.() && (i.customId.startsWith('giftopen:') || i.customId.startsWith('rwnotify:'));
 client.on(Events.InteractionCreate, (i) => (isBanned(i.user?.id) ? isGlobalButton(i) && bannedTap(i) : handleGiftOpen(i, store).catch((err) => console.error('[gift] open error:', err))));
 client.on(Events.InteractionCreate, (i) => (isBanned(i.user?.id) ? undefined : handleNotifyAsk(i, store).catch((err) => console.error('[notify] button error:', err))));
+// Job application Accept / Deny buttons in the hiring manager's DMs (see jobs.js).
+client.on(Events.InteractionCreate, (i) => handleJobButton(i, store).catch((err) => console.error('[jobs] button error:', err)));
+// Bankers' "Freeze vault" buttons in DMs (see vault.js).
+client.on(Events.InteractionCreate, (i) => handleVaultButton(i, store, market).catch((err) => console.error('[vault] freeze button error:', err)));
+// A server was deleted (or the bot was removed): VC & chat rewards pause until `!rewards resume` (see rewardpause.js).
+client.on(Events.GuildDelete, (guild) => { try { onGuildGone(store, guild); } catch (err) { console.error('[rewards] pause error:', err); } });
+// Cybersecurity "Clear rats" buttons in DMs (see rat.js).
+client.on(Events.InteractionCreate, (i) => handleRatClearButton(i, store, market).catch((err) => console.error('[rat] clear button error:', err)));
+// Job wages (Banker $60M–$150M, Cybersecurity $70M–$145M, Event Host $59M–$119M, Designer $62M–$127M, Support $35M–$95M every hour), checked every minute.
+// Loans (Bank Clerk job): every loan button in DMs and !loan, plus collecting overdue loans each minute (see loans.js).
+client.on(Events.InteractionCreate, (i) => handleCallButton(i, store, market).catch((err) => console.error('[callers] button error:', err)));
+client.on(Events.InteractionCreate, (i) => handleHackButton(i, store, market).catch((err) => console.error('[hacker] button error:', err))); // 👾 Hacker job (hacker.js) // 📞 Caller job (callers.js)
+client.on(Events.InteractionCreate, (i) => handleLoanButton(i, store, market).catch((err) => console.error('[loans] button error:', err)));
+setInterval(() => { try { loanTick(store, market, client); } catch (err) { console.error('[loans] tick error:', err); } }, 60_000).unref();
+setInterval(() => { try { payJobs(store, market); } catch (err) { console.error('[jobs] pay error:', err); } }, 60_000).unref();
 // Chat rewards: every 750 messages pays $50k of a random coin (see chat.js).
+// Every real person's message in a server counts toward the CHAT stock (see stocks.js).
+client.on(Events.MessageCreate, (message) => { if (!message.author?.bot && message.guild) try { noteChat(store); } catch {} });
 client.on(Events.MessageCreate, (message) => countMessage({ message, store, market }).catch((err) => console.error('[chat] error:', err)));
 
 // Editing a message into a (different) command runs it again, e.g. fixing a typo in "!bj eth $10".

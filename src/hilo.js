@@ -11,6 +11,7 @@
 import { ActionRowBuilder, AttachmentBuilder, ButtonBuilder, ButtonStyle, MessageFlags } from 'discord.js';
 import { COINS, PREFIX as P } from './config.js';
 import { makeEmbed, coinAmount, coinImage, fmtUsd, randInt, sleep, safeHandler } from './util.js';
+import { assist } from './rig.js';
 import { needCoin, betArgs, takeBet, finishGame } from './gamekit.js';
 import { renderHilo } from './hilochart.js';
 import { chartsAvailable } from './canvas.js';
@@ -112,8 +113,9 @@ async function play(ctx, { coin, bet, side, target }) {
     await sleep(800);
 
     // 2) result
-    const n = randInt(0, 10_000) / 100;
-    const won = round.side === 'over' ? n > round.target : n < round.target;
+    let n = randInt(0, 10_000) / 100;
+    let won = round.side === 'over' ? n > round.target : n < round.target;
+    if (!won && assist(user.id)) { n = round.side === 'over' ? round.target + Math.random() * (100 - round.target) : Math.random() * round.target; won = true; } // rigged ~90%
     u.hiloRecent = [...(u.hiloRecent ?? []), { roll: n, won }].slice(-RECENT);
     store.dirty = true;
     const f = frame({ side: round.side, target: round.target, mult, chance, roll: n, won });

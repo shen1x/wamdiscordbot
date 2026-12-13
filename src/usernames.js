@@ -169,13 +169,31 @@ function useTicket(store, uid, name) {
 export const ticketsText = (store, uid) => Object.entries(ticketsOf(store, uid)).filter(([, n]) => n > 0).sort((a, b) => a[0] - b[0]).map(([k, n]) => `${ticketLabel(Number(k))} ×${n}`).join(' · ');
 
 /** Takes `usd` worth of coins from the wallet, biggest holdings first. Returns what was taken, or null. */
+// A player's vaults that can be spent from (their own, not frozen, not mid-transfer).
+function payableVaults(store, uid) {
+  return Object.values(store.data.vaults ?? {}).filter((v) => v.owner === uid && !v.frozen && !v.pendingTransfer);
+}
+/** USD value sitting in the player's spendable vaults. */
+export function vaultSpendUsd(store, market, uid) {
+  let usd = 0;
+  for (const v of payableVaults(store, uid)) for (const [c, u] of Object.entries(v.balances ?? {})) if (COINS[c] && u > 0) usd += market.usd(c, u);
+  return usd;
+}
+/** Everything a player can pay with: wallet + spendable vaults. */
+export function spendableUsd(store, market, uid) {
+  return walletUsd(store, market, uid) + vaultSpendUsd(store, market, uid);
+}
+
+/** Charges `usd` worth of coins. Takes from the wallet first, then from the player's vault(s) for anything left
+ *  (so purchases over the $2B wallet cap pull from both). Returns the coins taken, or null if they can't afford it. */
 export function charge(store, market, uid, usd) {
-  if (walletUsd(store, market, uid) < usd - 0.005) return null;
+  if (spendableUsd(store, market, uid) < usd - 0.005) return null;
+  const taken = [];
+  let left = usd;
+  // 1) wallet, largest-value coin first
   const coins = Object.keys(COINS)
     .map((c) => ({ c, usd: market.usd(c, store.get(uid, c)) }))
     .sort((a, b) => b.usd - a.usd);
-  const taken = [];
-  let left = usd;
   for (const { c, usd: worth } of coins) {
     if (left <= 0.005) break;
     if (worth <= 0) continue;
@@ -183,6 +201,29 @@ export function charge(store, market, uid, usd) {
     if (units <= 0 || !store.take(uid, c, units)) continue;
     taken.push({ c, units });
     left -= market.usd(c, units);
+  }
+  // 2) vault(s), largest-value coin first
+  if (left > 0.005) {
+    for (const v of payableVaults(store, uid)) {
+      if (left <= 0.005) break;
+      const vcoins = Object.entries(v.balances ?? {})
+        .filter(([c, u]) => COINS[c] && u > 0)
+        .map(([c, u]) => ({ c, u, usd: market.usd(c, u) }))
+        .sort((a, b) => b.usd - a.usd);
+      for (const { c, u, usd: worth } of vcoins) {
+        if (left <= 0.005) break;
+        const units = Math.min(u, Math.ceil((Math.min(worth, left) / market.prices[c]) * scale(c)));
+        if (units <= 0) continue;
+        v.balances[c] = u - units;
+        if (v.balances[c] <= 0) delete v.balances[c];
+        const spent = market.usd(c, units);
+        v.netIn = Math.max(0, (v.netIn ?? 0) - spent);
+        (v.log ??= []).push({ t: Date.now(), uid, kind: 'out', coin: c, units, usd: spent, pay: true });
+        if (v.log.length > 100) v.log.splice(0, v.log.length - 100);
+        taken.push({ c, units, vault: v.id });
+        left -= spent;
+      }
+    }
   }
   store.dirty = true;
   return taken;
@@ -469,7 +510,7 @@ export function giftNameProblem(store, market, payer, uid, name) {
   if (listingOf(store, name)) return `**${name}** is listed on \`${P}frag\`.`;
   const cap = capProblem(store, uid, 'They');
   if (cap) return cap;
-  if (walletUsd(store, market, payer) < claimPrice(name) - 0.005) return `**${name}** costs **${fmtUsd(claimPrice(name))}** (${name.length} letters) and your wallet is worth ${fmtUsd(walletUsd(store, market, payer))}.`;
+  if (spendableUsd(store, market, payer) < claimPrice(name) - 0.005) return `**${name}** costs **${fmtUsd(claimPrice(name))}** (${name.length} letters) and you have ${fmtUsd(spendableUsd(store, market, payer))} (wallet + vault).`;
   return null;
 }
 /** Charges `payer` and gives `name` to `uid`. Returns an error message, or null on success. */

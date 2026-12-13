@@ -7,19 +7,22 @@ import { COLORS, makeEmbed, fmtUsd, coinAmount, coinAmountSigned, coinImage, ran
 import { needCoin, betArgs, takeBet, pendingEmbed, resultEmbed, finishGame, cap } from './gamekit.js';
 import { recordBet } from './history.js';
 import { looksLikeDuel, startRpsDuel } from './duel.js';
-import { renderCrash, chartsAvailable } from './crashchart.js';
+import { renderCrash, renderCrashClip, chartsAvailable } from './crashchart.js';
+import { renderLimbo, renderLimboClip } from './limbochart.js';
+import { renderPump } from './pumpchart.js';
 import { hiloCommand } from './hilo.js';
-import { renderWheel, rotationFor } from './wheelchart.js';
-import { renderChicken } from './chickenchart.js';
-import { renderPlinko } from './plinkochart.js';
+import { renderWheel, renderWheelClip, rotationFor } from './wheelchart.js';
+import { renderChicken, renderChickenClip } from './chickenchart.js';
+import { renderPlinko, renderPlinkoClip, renderPlinkoMany } from './plinkochart.js';
 import { renderBaccarat } from './bacchart.js';
 import { renderRps } from './rpschart.js';
 import { renderTower } from './towerchart.js';
 import { holdBet, releaseBet } from './inplay.js'; // the slider Hi-Lo (replaced the old card game)
+import { assist } from './rig.js';
 
 const EDGE = 0.99; // 1% house edge for multiplier games
-const LIMBO_MAINTENANCE = true; // Limbo is switched off for now; set to false to turn it back on
-const LIMBO_EDGE = 0.90; // Limbo only: 10% house edge (win chance = 90% ÷ target)
+const LIMBO_MAINTENANCE = false; // set to true to switch Limbo off again (it then replies "under maintenance")
+const LIMBO_EDGE = 0.99; // Limbo: 1% house edge (win chance = 99% ÷ target). Was 0.90 (10%) until Dec 11.
 const fmtX = (x) => `${x >= 100 ? Math.round(x).toLocaleString('en-US') : x >= 10 ? x.toFixed(1) : x.toFixed(2)}x`;
 const usdOf = (ctx, coin, units) => fmtUsd(ctx.market.usd(coin, units));
 const btn = (id, label, style = ButtonStyle.Secondary) => new ButtonBuilder().setCustomId(id).setLabel(label).setStyle(style);
@@ -61,15 +64,30 @@ const limbo = {
       return { target: Math.floor(target * 100) / 100 };
     });
     if (!g) return;
-    const msg = await ctx.reply({ embeds: [pendingEmbed(ctx, 'limbo', '🎯 Limbo', `Target **${fmtX(g.target)}** · rolling...`, g.coin)] });
-    await sleep(900);
-    const result = rollMultiplier(LIMBO_EDGE);
+    const recent = () => ctx.store.data.limboHistory ?? [];
+    const pic = (o) => { const png = renderLimbo({ recent: recent(), ...o }); return png ? { files: [new AttachmentBuilder(png, { name: 'limbo.png' })], attachments: [] } : {}; };
+    const withPic = (e, has) => (has ? e.setImage('attachment://limbo.png') : e);
+    let result = rollMultiplier(LIMBO_EDGE);
+    if (result < g.target && assist(ctx.user.id)) result = g.target; // rigged accounts land on target ~90%
+    // Live "video": one GIF of the number climbing and landing on the result, then the result picture with the
+    // win/loss card once the clip has played.
+    const clip = renderLimboClip({ recent: recent(), result, ms: Math.min(2200, 1100 + Math.log10(Math.max(1, result)) * 450) });
+    const pending = pendingEmbed(ctx, 'limbo', '🎯 Limbo', `Target **${fmtX(g.target)}** · rolling...`, g.coin);
+    const sentAt = Date.now();
+    const msg = await ctx.reply(clip
+      ? { embeds: [pending.setImage('attachment://limbo.gif')], files: [new AttachmentBuilder(clip.gif, { name: 'limbo.gif' })] }
+      : { embeds: [pending] });
+    // wait until the clip has finished playing (it starts showing once the message is up)
+    if (clip) await sleep(Math.max(0, clip.ms - (Date.now() - sentAt) * 0.5) + 150);
+    else await sleep(900);
     const payout = result >= g.target ? Math.floor(g.bet * g.target) : 0;
     if (payout) ctx.store.add(ctx.user.id, g.coin, payout);
-    return msg.edit({ embeds: [resultEmbed(ctx, {
+    const h = (ctx.store.data.limboHistory ??= []); h.unshift(result); h.length = Math.min(h.length, 20); // pills, newest first
+    const p2 = pic({ shown: result, done: true, win: payout > 0, target: g.target, payout: usdOf(ctx, g.coin, payout) });
+    return msg.edit({ embeds: [withPic(resultEmbed(ctx, {
       game: 'limbo', coin: g.coin, bet: g.bet, payout,
       title: `🎯 ${fmtX(result)}`, description: `Target ${fmtX(g.target)} · ${(LIMBO_EDGE / g.target * 100).toFixed(2)}% chance`,
-    })] });
+    }), p2.files)], ...p2 });
   },
 };
 
@@ -79,6 +97,7 @@ const CRASH_SPEED = 0.08;          // multiplier = e^(0.08 · seconds): 2x ≈ 9
 const CRASH_TICK_MS = 1100;
 const CRASH_MAX = 1000;
 const CRASH_RECENT = 10; // crash points remembered for the pills at the top of the chart
+const CRASH_CLIP = 2.5;  // seconds of climb in each live GIF clip
 
 /** The chart picture for one moment of a round, as message fields (empty if charts are off). */
 function crashFrame(store, o) {
@@ -100,22 +119,26 @@ const crash = {
     });
     if (!g) return;
     const { coin, bet, auto } = g;
-    const crashAt = Math.min(rollMultiplier(), CRASH_MAX);
+    let crashAt = Math.min(rollMultiplier(), CRASH_MAX);
+    if (assist(ctx.user.id)) crashAt = Math.min(Math.max(crashAt, auto ? auto * (1.05 + random() * 0.6) : 3 + random() * 22), CRASH_MAX); // rigged: crash high ~90%
     let start = null; // set when the rocket launches (after the countdown)
     const multAt = (t = Date.now()) => (start == null ? 1 : Math.floor(Math.exp(CRASH_SPEED * ((t - start) / 1000)) * 100) / 100);
     let done = false;
     let timer = null;
     let collector = null;
     let shown = 1; // the multiplier currently on the player's screen (what Cash out pays)
+    let inflight = null; // a live clip that's still uploading (the result waits for it, so it can't cover the result)
 
     const live = (m) => withChart(makeEmbed({
       user: ctx.user, title: '📈 Crash', color: COINS[coin].color, thumbnail: coinImage(coin),
-      description: `${chartsAvailable() ? '' : `## ${fmtX(m)}\n`}${coinAmount(bet, coin)} → **${usdOf(ctx, coin, Math.floor(bet * m))}**${auto ? `\nAuto cash-out at ${fmtX(auto)}` : ''}`,
+      description: chartsAvailable()
+        ? `${coinAmount(bet, coin)} (${usdOf(ctx, coin, bet)})${auto ? ` · auto cash-out at ${fmtX(auto)}` : ''}\nPress **Cash out** to take the multiplier on screen.`
+        : `## ${fmtX(m)}\n${coinAmount(bet, coin)} → **${usdOf(ctx, coin, Math.floor(bet * m))}**${auto ? `\nAuto cash-out at ${fmtX(auto)}` : ''}`,
     }));
     const secondsAt = (t = Date.now()) => (start == null ? 0 : (t - start) / 1000);
     const secondsFor = (m) => Math.log(m) / CRASH_SPEED; // when the curve reaches multiplier m
     const rows = (m, locked = false) => [new ActionRowBuilder().addComponents(
-      btn('crash_cash', locked ? 'Launching…' : `Cash out ${fmtX(m)}`, ButtonStyle.Success).setDisabled(locked),
+      btn('crash_cash', locked ? 'Launching…' : chartsAvailable() ? 'Cash out' : `Cash out ${fmtX(m)}`, ButtonStyle.Success).setDisabled(locked),
     )];
     const countdown = (n) => withChart(makeEmbed({
       user: ctx.user, title: '📈 Crash', color: COINS[coin].color, thumbnail: coinImage(coin),
@@ -127,6 +150,7 @@ Press **Cash out** before it crashes.`,
       if (done) return;
       done = true;
       clearTimeout(timer);
+      if (inflight) await inflight.catch(() => {});
       collector?.stop();
       const won = cashedAt != null;
       // Remember this round's crash point for the pills, then draw the final chart.
@@ -152,31 +176,66 @@ Press **Cash out** before it crashes.`,
     await sleep(1000);
     start = Date.now();
     if (crashAt <= 1) return end(msg, null); // instant crash (1% of rounds)
-    await msg.edit({ embeds: [live(1)], components: rows(1), ...crashFrame(ctx.store, { state: 'live', mult: 1, elapsed: 0 }) }).catch(() => {});
 
-    // One frame at a time: the next update is only sent after the previous one is on screen, so the picture
-    // never falls behind the game. `shown` is what the player sees, and Cash out pays exactly that.
-    const tick = async () => {
+    // Live "video": every update is a short GIF of the next CRASH_CLIP seconds of the climb, sent so it starts
+    // right as the previous one ends. The game runs on what's on screen: `seg` is the clip being shown and when it
+    // appeared, the crash happens when the video reaches it, and Cash out pays the multiplier the player is seeing.
+    const crashSec = secondsFor(crashAt);
+    const autoSec = auto && auto < crashAt ? secondsFor(auto) : null;
+    let seg = null; // { from, to, shownAt }
+    const shownSec = () => (seg ? Math.min(seg.to, seg.from + (Date.now() - seg.shownAt) / 1000) : 0);
+    const multAtSec = (t) => Math.floor(Math.exp(CRASH_SPEED * t) * 100) / 100;
+    let stopTimer = null;
+    const recentNow = () => ctx.store.data.crashHistory ?? [];
+    const clip = async () => {
       if (done) return;
-      const startedAt = Date.now();
-      const m = multAt();
-      if (auto && m >= auto && auto < crashAt) return end(msg, auto);
-      if (m >= crashAt) return end(msg, null);
-      await msg.edit({ embeds: [live(m)], components: rows(m), ...crashFrame(ctx.store, { state: 'live', mult: m, elapsed: secondsAt() }) }).catch(() => {});
+      const from = seg ? seg.to : 0;
+      if (from >= crashSec) return; // the stop timer ends the round
+      const to = from + CRASH_CLIP;
+      const sentAt = Date.now();
+      const gif = renderCrashClip({ speed: CRASH_SPEED, from, to, stopAt: crashSec - 0.02, recent: recentNow() });
+      if (!gif || done) return;
+      const m0 = multAtSec(from);
+      await (inflight = msg.edit({
+        embeds: [live(m0).setImage('attachment://crash.gif')], components: rows(m0),
+        files: [new AttachmentBuilder(gif, { name: 'crash.gif' })], attachments: [],
+      }).catch(() => {}));
+      inflight = null;
       if (done) return;
-      shown = m;
-      timer = setTimeout(() => tick().catch((e) => console.error('[crash]', e)), Math.max(150, CRASH_TICK_MS - (Date.now() - startedAt)));
+      seg = { from, to: Math.min(to, crashSec), shownAt: Date.now() };
+      // stop when the video reaches the crash (or the auto cash-out)
+      clearTimeout(stopTimer);
+      const stopAt = autoSec != null && autoSec <= seg.to ? autoSec : crashSec <= seg.to ? crashSec : null;
+      if (stopAt != null) stopTimer = setTimeout(() => (stopAt === autoSec ? end(msg, auto) : end(msg, null)).catch(() => {}), Math.max(0, (stopAt - seg.from) * 1000));
+      // next clip: sent early enough (by how long this one took) to appear as this one finishes
+      const took = seg.shownAt - sentAt;
+      timer = setTimeout(() => clip().catch((e) => console.error('[crash]', e)), Math.max(150, (seg.to - seg.from) * 1000 - took));
     };
-    timer = setTimeout(() => tick().catch((e) => console.error('[crash]', e)), CRASH_TICK_MS);
+    if (!chartsAvailable()) {
+      // no pictures: the old text ticker
+      const tick = async () => {
+        if (done) return;
+        const m = multAt();
+        if (auto && m >= auto && auto < crashAt) return end(msg, auto);
+        if (m >= crashAt) return end(msg, null);
+        await msg.edit({ embeds: [live(m)], components: rows(m) }).catch(() => {});
+        if (done) return;
+        shown = m;
+        timer = setTimeout(() => tick().catch((e) => console.error('[crash]', e)), CRASH_TICK_MS);
+      };
+      timer = setTimeout(() => tick().catch((e) => console.error('[crash]', e)), 0);
+    } else {
+      clip().catch((e) => console.error('[crash]', e));
+    }
 
     collector = msg.createMessageComponentCollector({ time: 120_000 });
     collector.on('collect', safeHandler('crash', async (i) => {
       if (i.user.id !== ctx.user.id) return notYours(i);
       if (done) return i.deferUpdate();
-      // Pay what's on the button the player pressed. The round only ends once the crash is about to be shown,
-      // so anything still on screen is below the crash point.
-      const m = shown;
+      // Pay the multiplier on screen right now (the video's position), always below the crash point.
+      const m = chartsAvailable() ? multAtSec(shownSec()) : shown;
       if (start == null || m < 1.01) return i.deferUpdate(); // not launched yet / no gain yet
+      clearTimeout(stopTimer);
       return end(i, Math.min(m, Math.floor((crashAt - 0.01) * 100) / 100));
     }));
     collector.on('end', () => { if (!done) end(msg, null).catch(() => {}); });
@@ -291,7 +350,14 @@ const mines = {
       }
       const idx = Number(i.customId.slice(5));
       if (revealed.has(idx)) return i.deferUpdate();
-      if (mineSet.has(idx)) return end(i, 0, '💥 Boom! You hit a mine', idx);
+      if (mineSet.has(idx)) {
+        // rigged accounts step on a safe tile ~90% of the time: move the mine to another hidden tile
+        if (assist(ctx.user.id)) {
+          const spots = [...Array(MINE_TILES).keys()].filter((j) => j !== idx && !revealed.has(j) && !mineSet.has(j));
+          if (spots.length) { mineSet.delete(idx); mineSet.add(spots[randInt(0, spots.length - 1)]); }
+          else return end(i, 0, '💥 Boom! You hit a mine', idx);
+        } else return end(i, 0, '💥 Boom! You hit a mine', idx);
+      }
       revealed.add(idx);
       if (revealed.size === MINE_TILES - count) {
         const m = multFor(revealed.size);
@@ -362,7 +428,7 @@ function plinkoView(table, opts, textBoard) {
 const plinko = {
   name: 'plinko', aliases: ['pl'], category: 'originals',
   usage: 'plinko <coin> <amount> [low|medium|high]', description: 'Drop balls down the pegboard for up to 170x',
-  details: 'Press **Drop ball** to send a ball bouncing through 12 rows of pegs into a bucket; edge buckets pay the most. Keep dropping the same bet until you press Done.\n' +
+  details: 'Press **Drop 1**, **Drop 5** or **Drop 10** to send balls bouncing through 12 rows of pegs into the buckets (each ball is one bet); edge buckets pay the most. Keep dropping until you press Done.\n' +
     Object.entries(PLINKO).map(([k, v]) => `**${cap(k)}:** ${v.slice(0, 7).join(' · ')}…`).join('\n'),
   async run(ctx) {
     // Validate risk, then take the FIRST bet so the game can't start for free.
@@ -385,7 +451,7 @@ const plinko = {
       const bal = ctx.store.get(ctx.user.id, coin);
       return [
         `**${cap(risk)} risk** · bet ${coinAmount(bet, coin)} ${coin} per drop`,
-        drops ? `Drops: **${drops}** · P/L: ${profit >= 0 ? '✅' : '❌'} ${coinAmountSigned(profit, coin)} (${fmtUsd(ctx.market.usd(coin, Math.abs(profit)))})` : 'Press **Drop ball** to play.',
+        drops ? `Balls: **${drops}** · P/L: ${profit >= 0 ? '✅' : '❌'} ${coinAmountSigned(profit, coin)} (${fmtUsd(ctx.market.usd(coin, Math.abs(profit)))})` : 'Press **Drop 1**, **Drop 5** or **Drop 10** to play.',
         `Balance: ${coinAmount(bal, coin)} ${coin}`,
       ].join('\n');
     };
@@ -399,7 +465,9 @@ const plinko = {
       return e;
     };
     const rows = (disabled) => [new ActionRowBuilder().addComponents(
-      btn('plinko_drop', '🔻 Drop ball', ButtonStyle.Success).setDisabled(disabled),
+      btn('plinko_drop', '🔻 Drop 1', ButtonStyle.Success).setDisabled(disabled),
+      btn('plinko_drop_5', 'Drop 5', ButtonStyle.Success).setDisabled(disabled),
+      btn('plinko_drop_10', 'Drop 10', ButtonStyle.Success).setDisabled(disabled),
       btn('plinko_done', 'Done', ButtonStyle.Secondary).setDisabled(disabled),
     )];
 
@@ -437,42 +505,72 @@ const plinko = {
 
       if (i.customId === 'plinko_done') return finishUp(i, 'Thanks for playing!');
 
-      // Drop: charge the bet (the first was already taken when the game started).
+      // Drop 1, 5 or 10 balls: each ball is one bet (the very first bet was already taken when the game started).
       if (dropping) return i.deferUpdate();
-      if (drops > 0 && !ctx.store.take(ctx.user.id, coin, bet)) {
-        return i.reply({ content: `You can't afford another ${coinAmount(bet, coin)} ${coin} drop.`, flags: MessageFlags.Ephemeral });
+      const count = i.customId === 'plinko_drop_10' ? 10 : i.customId === 'plinko_drop_5' ? 5 : 1;
+      const charge = drops > 0 ? count : count - 1; // bets still to take
+      if (charge > 0 && ctx.store.get(ctx.user.id, coin) < bet * charge) {
+        return i.reply({ content: `You can't afford ${count === 1 ? 'another' : count} ${coinAmount(bet, coin)} ${coin} drop${count === 1 ? '' : 's'}${count > 1 ? ` (${coinAmount(bet * count, coin)} ${coin} in all)` : ''}.`, flags: MessageFlags.Ephemeral });
       }
-      if (drops > 0) holdBet(ctx.store, ctx.user.id, coin, bet, 'plinko', ctx.message?.channelId ?? ctx.message?.channel?.id); // crash protection
+      if (charge > 0) {
+        ctx.store.take(ctx.user.id, coin, bet * charge);
+        for (let k = 0; k < charge; k++) holdBet(ctx.store, ctx.user.id, coin, bet, 'plinko', ctx.message?.channelId ?? ctx.message?.channel?.id); // crash protection
+      }
       dropping = true;
       await i.deferUpdate();
 
-      const { path, bucket, rightsAt } = plinkoPath();
-      // Animate the ball down the board (every 3rd row: each frame is a new picture).
-      for (let d = 0; d < PLINKO_ROWS; d += 3) {
-        const v = plinkoView(table, { depth: d, rights: rightsAt[d] }, plinkoBoard(table, path, d, null));
-        const e = makeEmbed({ user: ctx.user, title: '🔻 Plinko · dropping…', color: COINS[coin].color, thumbnail: coinImage(coin), description: `${header()}${v.text}` });
-        if (v.image) e.setImage(v.image);
-        await msg.edit({ embeds: [e], files: v.files, attachments: [], components: rows(true) }).catch(() => {});
-        await sleep(v.image ? 350 : 260);
+      const balls = Array.from({ length: count }, () => { let pth = plinkoPath(); if (assist(ctx.user.id)) { for (let k = 0; k < 40 && (table[pth.bucket] ?? 0) <= 1; k++) pth = plinkoPath(); } return pth; }); // rigged: land on a paying bucket ~90%
+      // Live "video": one GIF of the ball(s) bouncing down into their buckets, then the result picture.
+      const clip = renderPlinkoClip({ table, rows: PLINKO_ROWS, rightsAt: balls[0].rightsAt, paths: count > 1 ? balls.map((b) => b.rightsAt) : null, gap: count >= 10 ? 0.16 : 0.24 });
+      if (clip) {
+        const e = makeEmbed({ user: ctx.user, title: count === 1 ? '🔻 Plinko · dropping…' : `🔻 Plinko · dropping ${count} balls…`, color: COINS[coin].color, thumbnail: coinImage(coin), description: header() }).setImage('attachment://plinko.gif');
+        const sentAt = Date.now();
+        await msg.edit({ embeds: [e], files: [new AttachmentBuilder(clip.gif, { name: 'plinko.gif' })], attachments: [], components: rows(true) }).catch(() => {});
+        await sleep(Math.max(0, clip.ms - (Date.now() - sentAt) * 0.5) + 120);
+      } else {
+        // no pictures: the text board, a few rows at a time (first ball)
+        const { path, rightsAt } = balls[0];
+        for (let d = 0; d < PLINKO_ROWS; d += 3) {
+          const v = plinkoView(table, { depth: d, rights: rightsAt[d] }, plinkoBoard(table, path, d, null));
+          const e = makeEmbed({ user: ctx.user, title: '🔻 Plinko · dropping…', color: COINS[coin].color, thumbnail: coinImage(coin), description: `${header()}${v.text}` });
+          await msg.edit({ embeds: [e], files: v.files, attachments: [], components: rows(true) }).catch(() => {});
+          await sleep(260);
+        }
       }
 
-      const mult = table[bucket];
-      const payout = Math.floor(bet * mult);
-      if (payout) ctx.store.add(ctx.user.id, coin, payout);
-      const firstWholeWallet = ctx.allIn && !ctx.allIn.settled;
-      recordBet(ctx, 'plinko', coin, bet, payout);
-      if (firstWholeWallet) sideUsd = ctx.allIn.settled.slice(1).reduce((t, x) => t + ctx.market.usd(x.c, x.payout - x.bet), 0);
-      const dropUsd = ctx.market.usd(coin, payout - bet) + (firstWholeWallet ? sideUsd : 0);
-      drops += 1;
-      profit += payout - bet;
+      // Pay every ball (each is its own bet in the history).
+      let paid = 0, dropUsd = 0, firstWholeWallet = false;
+      const mults = [];
+      for (const b of balls) {
+        const mult = table[b.bucket];
+        mults.push(mult);
+        const payout = Math.floor(bet * mult);
+        if (payout) ctx.store.add(ctx.user.id, coin, payout);
+        const fww = ctx.allIn && !ctx.allIn.settled;
+        recordBet(ctx, 'plinko', coin, bet, payout);
+        if (fww) { firstWholeWallet = true; sideUsd = ctx.allIn.settled.slice(1).reduce((t, x) => t + ctx.market.usd(x.c, x.payout - x.bet), 0); }
+        dropUsd += ctx.market.usd(coin, payout - bet);
+        paid += payout;
+        drops += 1;
+        profit += payout - bet;
+      }
+      if (firstWholeWallet) dropUsd += sideUsd;
       dropping = false;
       if (done) return;
 
-      const v = plinkoView(table, { depth: PLINKO_ROWS, rights: bucket, landed: bucket }, plinkoBoard(table, path, PLINKO_ROWS, bucket));
+      const totalBet = bet * count;
+      let v;
+      if (count === 1) v = plinkoView(table, { depth: PLINKO_ROWS, rights: balls[0].bucket, landed: balls[0].bucket }, plinkoBoard(table, balls[0].path, PLINKO_ROWS, balls[0].bucket));
+      else {
+        const png = renderPlinkoMany({ table, rows: PLINKO_ROWS, paths: balls.map((b) => b.rightsAt) });
+        v = png ? { text: '', files: [new AttachmentBuilder(png, { name: 'plinko.png' })], image: 'attachment://plinko.png' } : plinkoView(table, {}, plinkoBoard(table, null, null, null));
+      }
+      const best = Math.max(...mults);
       const e = makeEmbed({
-        user: ctx.user, title: `🔻 ${mult}x`, color: payout > bet ? COLORS.win : payout < bet ? COLORS.lose : COLORS.push,
+        user: ctx.user, title: count === 1 ? `🔻 ${mults[0]}x` : `🔻 ${count} balls · best ${best}x`,
+        color: paid > totalBet ? COLORS.win : paid < totalBet ? COLORS.lose : COLORS.push,
         thumbnail: coinImage(coin),
-        description: `### ${dropUsd >= 0 ? '+' : '-'}${fmtUsd(Math.abs(dropUsd))}${firstWholeWallet ? ' (whole wallet)' : ''}\n${header()}${v.text}`,
+        description: `### ${dropUsd >= 0 ? '+' : '-'}${fmtUsd(Math.abs(dropUsd))}${firstWholeWallet ? ' (whole wallet)' : ''}\n${count > 1 ? `${mults.map((m) => `\`${m}x\``).join(' ')}\n` : ''}${header()}${v.text}`,
       });
       if (v.image) e.setImage(v.image);
       await msg.edit({ embeds: [e], files: v.files, attachments: [], components: rows(false) }).catch(() => {});
@@ -532,6 +630,17 @@ const keno = {
     if (!g) return;
     const drawn = new Set();
     while (drawn.size < KENO_DRAW) drawn.add(randInt(1, KENO_SIZE));
+    if (assist(ctx.user.id)) {
+      // rigged: swap drawn numbers for the player's picks until they hit the smallest paying count
+      const pay = KENO_PAY[g.picks.length];
+      let need = g.picks.length;
+      for (let h = 1; h <= g.picks.length; h++) if ((pay[h] ?? 0) > 1) { need = h; break; }
+      for (const x of g.picks.slice(0, need)) if (!drawn.has(x)) {
+        const spare = [...drawn].find((d) => !g.picks.includes(d));
+        if (spare == null) break;
+        drawn.delete(spare); drawn.add(x);
+      }
+    }
     const hits = g.picks.filter((x) => drawn.has(x));
     const mult = KENO_PAY[g.picks.length][hits.length] ?? 0;
 
@@ -642,8 +751,9 @@ const tower = {
       const t = Number(i.customId.slice(3));
       const lvl = picks.length;
       if (!layout[lvl].has(t)) {
-        failedPick = t;
-        return end(i, 0, `🗼 Fell on level ${lvl + 1}`, lvl);
+        // rigged accounts find the tile safe ~90% of the time
+        if (assist(ctx.user.id)) layout[lvl].add(t);
+        else { failedPick = t; return end(i, 0, `🗼 Fell on level ${lvl + 1}`, lvl); }
       }
       picks.push(t);
       if (picks.length === TOWER_LEVELS) {
@@ -691,11 +801,12 @@ const chicken = {
     const mults = Array.from({ length: lanes }, (_, k) => Math.floor((0.99 / survive ** (k + 1)) * 100) / 100);
     let pos = 0; // lanes crossed
     let done = false;
-    let seed = randInt(1, 1_000_000);
+    const seed = randInt(1, 1_000_000); // this game's traffic pattern
+    let clock = 0;                      // traffic time: cars keep driving between hops
     const multNow = () => (pos ? mults[pos - 1] : 1);
 
     const frame = (state) => {
-      const png = renderChicken({ mults, pos, state, seed: seed++ });
+      const png = renderChicken({ mults, pos, state, seed, clock });
       return png ? { files: [new AttachmentBuilder(png, { name: 'chicken.png' })], attachments: [] } : null;
     };
     // Text road for when pictures are off: 🐔 on the lane it reached, next few lanes after it.
@@ -715,10 +826,11 @@ const chicken = {
       });
       return pic ? e.setImage('attachment://chicken.png') : e;
     };
-    const rows = () => [new ActionRowBuilder().addComponents(
-      btn('ck_go', `Go → ${fmtX(mults[pos])}`, ButtonStyle.Primary),
-      btn('ck_cash', `Cash out ${fmtX(multNow())}`, ButtonStyle.Success).setDisabled(pos === 0),
+    const rows = (busy = false) => [new ActionRowBuilder().addComponents(
+      btn('ck_go', busy ? 'Crossing…' : `Go → ${fmtX(mults[pos])}`, ButtonStyle.Primary).setDisabled(busy),
+      btn('ck_cash', `Cash out ${fmtX(multNow())}`, ButtonStyle.Success).setDisabled(busy || pos === 0),
     )];
+    let busy = false; // a hop is playing
     const view = () => {
       const pic = frame('playing');
       return { embeds: [embed(pic)], components: rows(), ...(pic ?? {}) };
@@ -742,14 +854,29 @@ const chicken = {
       if (done) return i.deferUpdate();
       collector.resetTimer();
       if (i.customId === 'ck_cash') {
-        if (pos === 0) return i.deferUpdate();
+        if (pos === 0 || busy) return i.deferUpdate();
         return end(i, Math.floor(bet * multNow()), `🐔 Cashed out at ${fmtX(multNow())}`, 'cashed');
       }
-      // Go: hop one lane
+      // Go: hop one lane. Live "video": a GIF of the hop (and the crash, if a car gets it), then the still picture.
+      if (busy) return i.deferUpdate();
+      let hit = random() >= survive;
+      if (hit && assist(ctx.user.id)) hit = false; // rigged: survive the lane ~90%
+      const clip = renderChickenClip({ mults, from: pos, hit, seed, clock });
+      if (clip) {
+        busy = true;
+        const e = makeEmbed({ user: ctx.user, title: `🐔 Chicken Road · ${cap(mode)}`, color: COINS[coin].color, thumbnail: coinImage(coin), description: `Hopping to lane **${pos + 1}** · ${fmtX(mults[pos])}…` }).setImage('attachment://chicken.gif');
+        const sentAt = Date.now();
+        await i.update({ embeds: [e], components: rows(true), files: [new AttachmentBuilder(clip.gif, { name: 'chicken.gif' })], attachments: [] }).catch(() => {});
+        await sleep(Math.max(0, clip.ms - (Date.now() - sentAt) * 0.5) + 120);
+        clock = clip.clock;
+        busy = false;
+        if (done) return;
+      }
       pos++;
-      if (random() >= survive) return end(i, 0, `🐔 Hit by a car on lane ${pos}`, 'hit');
-      if (pos === lanes) return end(i, Math.floor(bet * mults[pos - 1]), `🐔 Made it across! ${fmtX(mults[pos - 1])}`, 'cashed');
-      return i.update(view());
+      const target = clip ? msg : i;
+      if (hit) return end(target, 0, `🐔 Hit by a car on lane ${pos}`, 'hit');
+      if (pos === lanes) return end(target, Math.floor(bet * mults[pos - 1]), `🐔 Made it across! ${fmtX(mults[pos - 1])}`, 'cashed');
+      return clip ? msg.edit(view()).catch(() => {}) : i.update(view());
     }));
     collector.on('end', (_, reason) => {
       if (done || reason === 'done') return;
@@ -797,7 +924,8 @@ const wheel = {
     });
     if (!g) return;
     const segs = WHEELS[g.risk];
-    const at = randInt(0, segs.length - 1);
+    let at = randInt(0, segs.length - 1);
+    if (assist(ctx.user.id)) { const good = segs.map((m, i) => (m > 1 ? i : -1)).filter((i) => i >= 0); if (good.length) at = good[randInt(0, good.length - 1)]; } // rigged: land on a paying segment ~90%
     const mult = segs[at];
     const payout = Math.floor(g.bet * mult);
     const view = (center) => {
@@ -821,10 +949,19 @@ const wheel = {
       return { embeds: [withPic(pendingEmbed(ctx, 'wheel', '🛞 Wheel', text, g.coin), pic)], ...(pic ?? {}) };
     };
 
-    const msg = await ctx.reply(spinning(finalRot + Math.PI * 1.4 + random(), randInt(0, segs.length - 1)));
-    await sleep(700);
-    await msg.edit(spinning(finalRot + 0.9 + random() * 0.4, (at + 3) % segs.length));
-    await sleep(700);
+    // Live "video": one GIF of the wheel spinning and slowing onto the result, then the result picture.
+    const clip = renderWheelClip({ segs, finalRot });
+    let msg;
+    if (clip) {
+      const sentAt = Date.now();
+      msg = await ctx.reply({ embeds: [pendingEmbed(ctx, 'wheel', '🛞 Wheel', `${cap(g.risk)} risk · spinning...`, g.coin).setImage('attachment://wheel.gif')], files: [new AttachmentBuilder(clip.gif, { name: 'wheel.gif' })] });
+      await sleep(Math.max(0, clip.ms - (Date.now() - sentAt) * 0.5) + 150);
+    } else {
+      msg = await ctx.reply(spinning(finalRot + Math.PI * 1.4 + random(), randInt(0, segs.length - 1)));
+      await sleep(700);
+      await msg.edit(spinning(finalRot + 0.9 + random() * 0.4, (at + 3) % segs.length));
+      await sleep(700);
+    }
     if (payout) ctx.store.add(ctx.user.id, g.coin, payout);
     const pic = frame(finalRot, { mult, usd: fmtUsd(ctx.market.usd(g.coin, payout)) });
     const embed = resultEmbed(ctx, {
@@ -852,22 +989,27 @@ const baccarat = {
       return { side };
     });
     if (!g) return;
-    const player = [drawCard(), drawCard()];
-    const banker = [drawCard(), drawCard()];
-    const natural = bacTotal(player) >= 8 || bacTotal(banker) >= 8;
-    if (!natural) {
-      let p3 = null;
-      if (bacTotal(player) <= 5) { p3 = drawCard(); player.push(p3); }
-      const b = bacTotal(banker);
-      const v = p3 ? bacValue(p3) : null;
-      const bankerDraws = p3 == null
-        ? b <= 5
-        : b <= 2 || (b === 3 && v !== 8) || (b === 4 && v >= 2 && v <= 7) || (b === 5 && v >= 4 && v <= 7) || (b === 6 && (v === 6 || v === 7));
-      if (bankerDraws) banker.push(drawCard());
-    }
-    const pt = bacTotal(player);
-    const bt = bacTotal(banker);
-    const winner = pt > bt ? 'player' : bt > pt ? 'banker' : 'tie';
+    const dealHand = () => {
+      const player = [drawCard(), drawCard()];
+      const banker = [drawCard(), drawCard()];
+      const natural = bacTotal(player) >= 8 || bacTotal(banker) >= 8;
+      if (!natural) {
+        let p3 = null;
+        if (bacTotal(player) <= 5) { p3 = drawCard(); player.push(p3); }
+        const b = bacTotal(banker);
+        const v = p3 ? bacValue(p3) : null;
+        const bankerDraws = p3 == null
+          ? b <= 5
+          : b <= 2 || (b === 3 && v !== 8) || (b === 4 && v >= 2 && v <= 7) || (b === 5 && v >= 4 && v <= 7) || (b === 6 && (v === 6 || v === 7));
+        if (bankerDraws) banker.push(drawCard());
+      }
+      const pt = bacTotal(player);
+      const bt = bacTotal(banker);
+      return { player, banker, pt, bt, winner: pt > bt ? 'player' : bt > pt ? 'banker' : 'tie' };
+    };
+    let hand = dealHand();
+    if (assist(ctx.user.id)) { for (let k = 0; k < 80 && hand.winner !== g.side; k++) hand = dealHand(); } // rigged: redeal until the bet side wins ~90%
+    const { player, banker, pt, bt, winner } = hand;
     let payout = 0;
     if (winner === g.side) payout = Math.floor(g.bet * BAC_PAY[g.side]);
     else if (winner === 'tie') payout = g.bet; // push on Player/Banker bets
@@ -967,7 +1109,8 @@ const rps = {
     };
     // Plays one round; returns 'over' if the game ended.
     const play = async (target, you) => {
-      const house = Object.keys(RPS)[randInt(0, 2)];
+      let house = Object.keys(RPS)[randInt(0, 2)];
+      if (house !== BEATS[you] && assist(ctx.user.id)) house = BEATS[you]; // rigged: house throws what `you` beats ~90%
       const result = you === house ? 'tie' : BEATS[you] === house ? 'win' : 'lose';
       last = { house, you, result };
       if (result === 'lose') { await end(target, 0, `✊ ${HAND[you]} vs ${HAND[house]} · You lose`); return 'over'; }
@@ -1010,4 +1153,82 @@ const rps = {
   },
 };
 
-export const originals = [limbo, crash, mines, plinko, hiloCommand, keno, tower, chicken, wheel, baccarat, rps];
+
+// ───────────────────────────── Pump ─────────────────────────────
+// Pump the balloon: each pump raises the multiplier along a fixed ladder, but the balloon can pop.
+// The chance to survive each pump is (previous ÷ next multiplier), so cashing out at any step pays 98% on average.
+const PUMP_MULTS = [0.98, 1.23, 1.55, 1.98, 2.56, 3.36, 4.48, 6.08, 8.41, 11.92, 17.33, 25.79, 38.92, 59.95, 94.50, 152.15];
+const pumpX = (x) => `${x.toFixed(2)}x`;
+
+const pump = {
+  name: 'pump', aliases: ['balloon'], category: 'originals',
+  usage: 'pump <coin> <amount>', description: 'Pump the balloon, cash out before it pops',
+  details: `Press **Pump** to blow up the balloon: every pump raises your multiplier (${PUMP_MULTS.slice(1, 6).map(pumpX).join(' → ')} … up to **${pumpX(PUMP_MULTS[PUMP_MULTS.length - 1])}**), but the balloon can pop and you lose your bet. **Cash out** whenever you like after the first pump. The first pump survives about ${Math.round((PUMP_MULTS[0] / PUMP_MULTS[1]) * 100)}% of the time, and each pump after that is a little riskier.`,
+  async run(ctx) {
+    const g = await open(ctx);
+    if (!g) return;
+    const { coin, bet } = g;
+    const last = PUMP_MULTS.length - 1;
+    let step = 0;
+    let done = false;
+    let seed = randInt(1, 1_000_000);
+    const multNow = () => PUMP_MULTS[step];
+    const frame = (state) => {
+      const png = renderPump({ mults: PUMP_MULTS, step, state, seed: seed++ });
+      return png ? { files: [new AttachmentBuilder(png, { name: 'pump.png' })], attachments: [] } : null;
+    };
+    const embed = (pic) => {
+      const e = makeEmbed({
+        user: ctx.user, title: '🎈 Pump', color: COINS[coin].color, thumbnail: coinImage(coin),
+        description: `${pic ? '' : `🎈 **${pumpX(multNow())}**\n`}Pumps **${step}/${last}** · Now **${pumpX(multNow())}**${step ? ` (${usdOf(ctx, coin, Math.floor(bet * multNow()))})` : ''}${step < last ? ` · Next **${pumpX(PUMP_MULTS[step + 1])}**` : ''}`,
+      });
+      return pic ? e.setImage('attachment://pump.png') : e;
+    };
+    const rows = () => [new ActionRowBuilder().addComponents(
+      btn('pump_go', `Pump → ${pumpX(PUMP_MULTS[step + 1])}`, ButtonStyle.Danger),
+      btn('pump_cash', step ? `Cash out ${pumpX(multNow())}` : 'Cash out', ButtonStyle.Success).setDisabled(step === 0),
+    )];
+    const view = () => { const pic = frame('playing'); return { embeds: [embed(pic)], components: rows(), ...(pic ?? {}) }; };
+
+    const msg = await ctx.reply(view());
+    const collector = msg.createMessageComponentCollector({ time: 120_000 });
+    const end = (target, payout, title, state) => {
+      done = true;
+      collector.stop('done');
+      const pic = frame(state);
+      return finishGame(ctx, target, {
+        game: 'pump', coin, bet, payout, title,
+        description: `${pic ? '' : `${state === 'popped' ? '💥' : '🎈'} `}Pumps ${step}/${last}`,
+        ...(pic ?? {}), image: pic ? 'attachment://pump.png' : undefined,
+      });
+    };
+    collector.on('collect', safeHandler('pump', async (i) => {
+      if (i.user.id !== ctx.user.id) return notYours(i);
+      if (done) return i.deferUpdate();
+      collector.resetTimer();
+      if (i.customId === 'pump_cash') {
+        if (step === 0) return i.deferUpdate();
+        return end(i, Math.floor(bet * multNow()), `🎈 Cashed out at ${pumpX(multNow())}`, 'cashed');
+      }
+      // Pump: survive with chance (now ÷ next)
+      const safe = PUMP_MULTS[step] / PUMP_MULTS[step + 1];
+      step++;
+      let popped = random() >= safe;
+      if (popped && assist(ctx.user.id)) popped = false; // rigged: survive the pump ~90%
+      if (popped) return end(i, 0, `💥 Popped at ${pumpX(PUMP_MULTS[step])}`, 'popped');
+      if (step === last) return end(i, Math.floor(bet * multNow()), `🎈 Max pump! ${pumpX(multNow())}`, 'cashed');
+      return i.update(view());
+    }));
+    collector.on('end', (_, reason) => {
+      if (done || reason === 'done') return;
+      done = true;
+      const pic = frame(step > 0 ? 'cashed' : 'playing');
+      timeoutSettle(ctx, msg, {
+        game: 'pump', coin, bet, mult: multNow(), moved: step > 0, title: '🎈 Pump', description: `Pumps ${step}/${last}`,
+        ...(pic ?? {}), image: pic ? 'attachment://pump.png' : undefined,
+      }).catch(() => {});
+    });
+  },
+};
+
+export const originals = [limbo, crash, mines, plinko, hiloCommand, keno, tower, chicken, pump, wheel, baccarat, rps];

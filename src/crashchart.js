@@ -42,7 +42,13 @@ const fmtX = (x) => `${x >= 100 ? Math.round(x).toLocaleString('en-US') : x >= 1
  * @param {number[]} [o.recent] recent crash points, newest first
  * @returns {Buffer|null} PNG, or null if charts are unavailable
  */
-export function renderCrash({ state, speed, elapsed, mult, count, crashAt, recent = [] }) {
+export function renderCrash(o) {
+  const c = drawCrash(o);
+  return c ? c.toBuffer('image/png') : null;
+}
+
+/** The same picture as renderCrash, as a canvas (for building GIF frames). */
+export function drawCrash({ state, speed, elapsed, mult, count, crashAt, recent = [] }) {
   if (!canvas) return null;
   const c = canvas.createCanvas(W, H);
   const ctx = c.getContext('2d');
@@ -166,5 +172,30 @@ export function renderCrash({ state, speed, elapsed, mult, count, crashAt, recen
   }
   ctx.shadowBlur = 0;
 
-  return c.toBuffer('image/png');
+  return c;
+}
+
+// ── Live "video": a short GIF of the next few seconds of the climb ──
+import { makePalette, encodeGif } from './gif.js';
+const GW = 640, GH = Math.round((H * 640) / W); // GIF size (smaller than the PNG so it uploads fast)
+let palette = null;
+/**
+ * A GIF clip of the live chart from second `from` to second `to` (at `fps`), never past `stopAt` seconds
+ * (the crash), so the clip can't show the crash before it happens.
+ */
+export function renderCrashClip({ speed, from, to, stopAt, recent = [], fps = 12 }) {
+  if (!canvas) return null;
+  const small = canvas.createCanvas(GW, GH);
+  const g = small.getContext('2d');
+  const multAt = (t) => Math.floor(Math.exp(speed * t) * 100) / 100;
+  const grab = (t) => {
+    g.drawImage(drawCrash({ state: 'live', speed, elapsed: t, mult: multAt(t), recent }), 0, 0, GW, GH);
+    return g.getImageData(0, 0, GW, GH).data;
+  };
+  if (!palette) palette = makePalette(grab(Math.min(4, to))); // colours of a live frame, built once
+  const frames = [];
+  const end = Math.min(to, stopAt);
+  for (let t = from; t <= end + 1e-9; t += 1 / fps) frames.push(new Uint8ClampedArray(grab(t)));
+  if (!frames.length) frames.push(new Uint8ClampedArray(grab(Math.min(from, stopAt))));
+  return encodeGif(GW, GH, frames, 1000 / fps, palette);
 }

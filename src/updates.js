@@ -11,6 +11,135 @@ import { visible } from './release.js';
 // version · date 'YYYY-MM-DD' · title · added / changed / fixed: short player-facing lines
 export const UPDATES = [
   {
+    version: '0.30',
+    date: '2026-12-11',
+    title: 'Vaults, jobs & 100× packs',
+    added: [
+      '🔐 **`!vault`:** lock coins away in a vault (only in the bot chat). Press **Create vault**, pick a name and a **4-number password**, and the password is DMed to you. Your vault ID (like `a7f2c9`) is shown when you make it: **don\'t forget it**.',
+      '🔑 **Open a vault** with `!vault <id>` and its password. It looks like your wallet: balance, coins and who moved what. **Deposit** moves coins in, **Withdraw** moves them to your wallet. **Anyone** with the ID and password can open it and take coins out.',
+      '💣 **Breach a vault:** crack someone else\'s 4-number code in **4 guesses** within 3 minutes (🟩 right spot, 🟨 wrong spot, ⬛ not in the code). Crack it and the vault opens for you. One breach every 30 minutes, and you can\'t breach your own.',
+      '📈 **Vault interest:** the more you keep in your own vault, the more extra you earn on **gambling wins** and **job pay**: $100M+ = +5%, $500M+ = +20%, $1B+ = +35%, $5B+ = +45%, $10B+ = +52%, $50B+ = +58%, $100B+ = +63%, $500B+ = +67%, $1T+ = +70%.',
+      '🏦 **One vault each.** It\'s free; to make a new one, empty your old vault first and pay **$660M** (the old one closes). 5 wrong passwords lock you out for 10 minutes.',
+      '💼 **`!jobs`:** apply for a job by answering a couple of questions. You get a DM when you\'re accepted or denied. Every job pays you in USDT **every hour**:',
+      '💻 **Cybersecurity** · $70M–$145M/hour · gets a DM when someone is ratted and can clear rats with `!malware clear @user` (if that player has an antivirus).',
+      '🏦 **Banker** · $60M–$150M/hour · gets a DM for every vault breach, deposit and withdrawal.',
+      '🎤 **Event Host** · $59M–$119M/hour · controls the lottery: `!lottery draw`, `time 2h`, `length 6h`, `bonus $50m` (house adds to the pot) and `here`.',
+      '🎨 **Designer** · $62M–$127M/hour.',
+      '💬 **Support** · $35M–$95M/hour.',
+      '🎁 **Packs:** open **100 at once** (`!pack open epic 100` or the 100× button). You get a summary and your 10 best pulls.',
+    ],
+    changed: [
+      '🎟️ **`!lottery`** can now get a 🎁 **house bonus** from Event Hosts. It adds to the prize but doesn\'t change anyone\'s chance.',
+      '🎈 **`!pump`** no longer shows the "% safe" line.',
+    ],
+  },
+  {
+    version: '0.29',
+    date: '2026-12-11',
+    title: 'Calm Dogs, live games & new stats',
+    added: [
+      '🐶 **Calm Dogs** in the item shop (`!shop`): 46 plush dogs from **$95M** (Void Pup) to **$750M** (Hellfire Pup). They work just like cats, Ribits and Dolls.',
+      '🔴 **`!plinko`** can drop **1, 5 or 10 balls** at once.',
+    ],
+    changed: [
+      '🎬 **`!crash`, `!limbo`, `!roulette`, `!plinko`, `!wheel` and `!chicken`** now play like a live video.',
+      '📈 **`!net`** is a dashboard: net P&L, wagered, win rate, rounds and a daily chart you can flip by month.',
+      '📊 **`!stats`** has a new look: rank progress, profit & loss, balance, rounds, day streak and your records.',
+      '🎯 **`!limbo`** odds are better: the house edge went from 10% to **1%** (e.g. 2x now wins 49.5% of the time, up from 45%).',
+      '🛒 The item shop now has **50 items**, a random mix of Scared Cats, Ribits, Dolls and Calm Dogs.',
+      '🔒 **Packs:** you can only pull **one** 2-letter ticket, Nitro, Scared Cat, Ribit, Doll and Calm Dog from packs. After a 3/4-letter ticket you can\'t pull that kind again until you\'ve opened **100 more packs**.',
+    ],
+  },
+  {
+    version: '0.28',
+    date: '2026-12-11',
+    title: 'Pump & a new Limbo look',
+    added: [
+      '🎈 **`!pump <coin> <amount>`:** pump the balloon to raise your multiplier, from **1.23x** up to **152.15x**, and cash out before it pops.',
+    ],
+    changed: [
+      '🎯 **`!limbo`** has a new look: recent results along the top and the roll shown big, with a green (win) or red (loss) card.',
+    ],
+  },
+  {
+    version: '0.27',
+    date: '2026-12-11',
+    title: 'Mythic Ribits & Mythic Dolls',
+    added: [
+      '🐸 **15 Mythic Ribits**, numbered **#R1–#R15**, from **$1B** (Moonpearl) to **$5B** (Phoenix Ribit). One of each exists, with the grey backdrop and glowing mythic frame. Each hourly shop has a **30% chance** of one, and they can be pulled from **Mythic** and **Celestial** packs.',
+      '🪡 **9 Mythic Dolls**, numbered **#-1 to #-9**, from **$1B** (Rosehex) to **$5B** (Invisible Hex). Each hourly shop has a **25% chance** of one, and they can be pulled from **Celestial** packs.',
+      'Use the new numbers anywhere: `!gift @user cat R1`, `!qs cat -1`.',
+    ],
+  },
+  {
+    version: '0.26',
+    date: '2026-12-11',
+    title: 'Item shop: Ribits & Dolls',
+    added: [
+      '🐸 **Ribits:** 104 collectible frogs from **$95M** to **$750M**, with the same rarities, backdrops and rings as Scared Cats.',
+      '🪆 **Dolls:** 33 collectible voodoo dolls from **$95M** (Burlap) to **$750M** (Galaxy Doll).',
+      'Ribits and Dolls work just like cats: buy, gift, trade, pull from packs and quick sell them.',
+    ],
+    changed: [
+      '🛍️ The shop is now the **Item shop**: **35 items** every hour, a random mix of Scared Cats, Ribits and Dolls, shown in a random order (**Sort** still switches to price or number).',
+    ],
+  },
+  {
+    version: '0.25',
+    date: '2026-12-11',
+    title: 'Inventory & quick sell',
+    added: [
+      '⚡ **`!qs` (quick sell):** sell a cat, Ribit, Doll or username ticket straight back to the bot for **80%** of its value, paid in USDT. It opens a small panel with a dropdown that **only you can see**.',
+    ],
+    changed: [
+      '🎒 **`!cats` is now `!inv` (Inventory):** see everything you own. `!inv @user`, `!inv gift` and `!inv drop` work like before, and `!cats` still works too.',
+    ],
+  },
+  {
+    version: '0.24',
+    date: '2026-12-11',
+    title: 'Username market (!frag) redesign',
+    changed: [
+      '`!frag` now looks like a real auction board: **Top Auctions**, minimum bid, time left and the end date for every name.',
+      'Under each name you see **who is selling it**. Names the seller bought, traded for or was gifted are tagged **Resale**.',
+      'Names show up on the board as soon as they\'re listed and disappear when they\'re taken down or sold.',
+      '`!frag <name>` for a name that isn\'t for sale now shows who it **belongs to**, with their profile picture.',
+    ],
+  },
+  {
+    version: '0.23',
+    date: '2026-12-11',
+    title: 'Packs, rewards & limbo',
+    changed: [
+      '🎙️ **Voice and chat rewards buffed again:** up to **$375M** for 9 hours of activity.',
+      '📦 **Packs rebalanced:** every pack now pays back about **65%** of its price on average (some players were pulling far too much).',
+      '🎟️ After you pull a **2-letter ticket** or **Nitro**, you can\'t pull that one again until you\'ve opened **100 more** Mythic or Celestial packs.',
+      '🐀 **Owners are no longer rat immune:** anyone can be ratted.',
+    ],
+    added: [
+      '🚀 **`!limbo` is back** as a game.',
+    ],
+    fixed: [
+      '🛡️ **Antivirus:** after `!malware`, your protection now only starts once **every** miner is gone. Before, it could say "protecting you" while a Silent miner that resisted removal was still mining.',
+    ],
+  },
+  {
+    version: '0.22',
+    date: '2026-12-11',
+    title: 'Lottery',
+    added: [
+      '🎰 **`!lottery`:** buy in with any amount; the more you put in, the higher your chance to win. Every **12 hours** one winner takes the whole pot, then a new round starts.',
+    ],
+  },
+  {
+    version: '0.21',
+    date: '2026-12-11',
+    title: 'Forex trading',
+    added: [
+      '📈 **`!fx` (forex trading):** trade EUR/USD, GBP/USD, USD/JPY, AUD/USD and USD/CAD with live charts, **1–100× leverage**, take-profit and stop-loss. Play money only.',
+    ],
+  },
+  {
     version: '0.20',
     date: '2026-12-10',
     title: 'Clearer reward pings & faster malware retry',

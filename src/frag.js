@@ -13,11 +13,12 @@
 // The seller gets exactly the coins the buyer paid. No fee is taken, nothing goes to any other account.
 // Auctions are saved with the wallets, so they keep running (and keep holding bids) across restarts.
 
-import { ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags, ModalBuilder, StringSelectMenuBuilder, TextInputBuilder, TextInputStyle } from 'discord.js';
+import { ActionRowBuilder, AttachmentBuilder, ButtonBuilder, ButtonStyle, MessageFlags, ModalBuilder, StringSelectMenuBuilder, TextInputBuilder, TextInputStyle } from 'discord.js';
 import { PREFIX as P } from './config.js';
 import { COLORS, makeEmbed, fmtUsd, coinAmount, discordTime, safeHandler, iconImage } from './util.js';
 import { USERNAMES, table as names, clean, charge, boughtCount, claimPrice, capProblem } from './usernames.js';
 import { logActivity } from './activity.js';
+import { renderFragBoard } from './fragchart.js';
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -202,6 +203,9 @@ const shortUsd = (x) => {
 };
 const ago = (t) => { const l = left(Date.now() - t); return l === 'ended' ? 'just now' : `${l} ago`; };
 
+/** The price the board shows: the next minimum bid for auctions, the asking price for sales. */
+const boardPrice = (l) => (l.type === 'auction' ? minNextBid(l) : l.price);
+
 /** Everything shown for a filter, sorted. Each entry: { name, l } (listing) or { name, sale }. */
 function entries(store, filter, sort) {
   if (filter === 'sold') {
@@ -212,8 +216,8 @@ function entries(store, filter, sort) {
   }
   const rows = Object.entries(listings(store)).filter(([, l]) => l.type === filter).map(([name, l]) => ({ name, l }));
   const by = {
-    high: (a, b) => shownPrice(b.l) - shownPrice(a.l),
-    low: (a, b) => shownPrice(a.l) - shownPrice(b.l),
+    high: (a, b) => boardPrice(b.l) - boardPrice(a.l),
+    low: (a, b) => boardPrice(a.l) - boardPrice(b.l),
     ending: (a, b) => (a.l.endsAt ?? Infinity) - (b.l.endsAt ?? Infinity),
     new: (a, b) => b.l.t - a.l.t,
   }[sort];
@@ -251,9 +255,11 @@ function detailEmbed(store, name) {
   if (!owner) {
     lines.push('**Available.** Nobody owns this name.', `Claim it for **${fmtUsd(claimPrice(name))}** with \`${P}username claim ${name}\`.`);
   } else if (!l) {
-    lines.push(`Owned by <@${owner}> · **not for sale**`);
+    // the owner goes in the footer: their profile picture, then @username
+    lines.push(`**@${name}** is a collectible username that`, 'belongs to');
+    if (!avatars.has(owner) || !sellerNames.has(owner)) lines.push(`<@${owner}>`); // not looked up yet: plain mention
     const last = [...market(store).sales].reverse().find((s) => s.name === name);
-    if (last) lines.push(`Last sold for **${fmtUsd(last.usd)}** ${discordTime(last.t)}`);
+    if (last) lines.unshift(`-# Last sold for ${fmtUsd(last.usd)} ${discordTime(last.t)}`); // above, so "belongs to" sits right over the owner
   } else if (l.type === 'sale') {
     lines.push(`💲 **For sale** by <@${l.seller}>`, `## ${fmtUsd(l.price)}`, `Listed ${discordTime(l.t)}`);
   } else {
@@ -266,7 +272,9 @@ function detailEmbed(store, name) {
       ended ? null : `Next bid at least **${fmtUsd(minNextBid(l))}**`,
     );
   }
-  return makeEmbed({ title: `@${name}`, thumbnail: iconImage('pencil'), color: !owner ? COLORS.win : l ? COLORS.gold : COLORS.push, description: lines.filter(Boolean).join('\n') });
+  const e = makeEmbed({ title: owner && !l ? undefined : `@${name}`, color: !owner ? COLORS.win : l ? COLORS.gold : COLORS.push, description: lines.filter(Boolean).join('\n') });
+  if (owner && !l && avatars.has(owner) && sellerNames.has(owner)) e.setFooter({ text: sellerNames.get(owner), iconURL: avatars.get(owner) });
+  return e;
 }
 
 /** Buy / Place bid / Cancel listing buttons for a name (empty if it isn't listed). */
@@ -344,6 +352,84 @@ async function handleAction(i, ctx, name, refresh) {
   }
 }
 
+
+// ───────────── Board picture (Fragment-style table) ─────────────
+
+const BOARD_TITLE = { auction: 'Top Auctions', sale: 'For Sale', sold: 'Recently Sold' };
+const BOARD_COLS = {
+  auction: ['Username', 'Minimum bid', 'Auction ends in'],
+  sale: ['Username', 'Price', 'Listed'],
+  sold: ['Username', 'Sold for', 'Sold'],
+};
+/** "2 days 11 hours 7 minutes" (every part, like Fragment). */
+const longLeft = (ms) => {
+  if (ms <= 0) return 'ending now';
+  const mins = Math.ceil(ms / MIN);
+  const d = Math.floor(mins / 1440), h = Math.floor((mins % 1440) / 60), m = mins % 60;
+  return [d && `${d} day${d > 1 ? 's' : ''}`, h && `${h} hour${h > 1 ? 's' : ''}`, m && `${m} minute${m > 1 ? 's' : ''}`].filter(Boolean).join(' ') || 'under a minute';
+};
+/** "11 Dec 2026 at 08:27" (US Eastern time). */
+const longDate = (t) => {
+  const d = new Date(t);
+  const day = d.toLocaleDateString('en-GB', { timeZone: 'America/New_York', day: 'numeric', month: 'short', year: 'numeric' });
+  const time = d.toLocaleTimeString('en-GB', { timeZone: 'America/New_York', hour: '2-digit', minute: '2-digit', hour12: false });
+  return `${day} at ${time}`;
+};
+/** "$104,999" (cents only under $100). */
+const fullUsd = (x) => (x >= 100 ? `$${Math.round(x).toLocaleString('en-US')}` : fmtUsd(x));
+/** "~ 0.0412 BTC", like Fragment's "~ $77,726" line. */
+const inBtc = (mkt, usd) => {
+  const p = mkt?.prices?.BTC;
+  if (!p) return null;
+  const btc = usd / p;
+  return `~ ${btc >= 100 ? Math.round(btc).toLocaleString('en-US') : btc >= 1 ? btc.toFixed(2) : btc.toPrecision(3)} BTC`;
+};
+
+// Seller usernames for the blue line under each name (Discord username, looked up once and kept).
+const sellerNames = new Map();
+const sellerOf = (l, sale) => (sale ? sale.seller : l?.seller);
+const sellerLabel = (id) => (id ? sellerNames.get(id) ?? 'seller' : 'seller');
+/** Looks up the Discord usernames of every seller on this page that isn't known yet. */
+async function loadSellers(client, shown) {
+  const ids = [...new Set(shown.map(({ l, sale }) => sellerOf(l, sale)).filter((id) => id && !sellerNames.has(id)))];
+  await Promise.all(ids.map(async (id) => {
+    const u = client?.users?.cache.get(id) ?? await client?.users?.fetch(id).catch(() => null);
+    sellerNames.set(id, u ? `@${u.username}` : 'unknown seller');
+    if (u) avatars.set(id, u.displayAvatarURL({ extension: 'png', size: 64 }));
+  }));
+  return ids.length > 0;
+}
+const avatars = new Map(); // user id -> profile picture URL (for the owner line on a username's page)
+/** Looks up one player's username and profile picture (kept for next time). */
+async function loadUser(client, id) {
+  if (!id || avatars.has(id)) return;
+  const u = client?.users?.cache.get(id) ?? await client?.users?.fetch(id).catch(() => null);
+  if (u) { sellerNames.set(id, `@${u.username}`); avatars.set(id, u.displayAvatarURL({ extension: 'png', size: 64 })); }
+}
+
+/** A listing is a resale when the seller didn't claim the name from the bot themselves: they bought it on
+ *  !frag, got it in a !trade, or were given it by another player. */
+const isResale = (store, name) => { const e = names(store)[name]; return Boolean(e && (e.boughtUsd != null || e.tradedFrom || e.giftedAt)); };
+
+function boardPicture(store, mkt, filter, sort, shown, page, pages) {
+  const rows = shown.map(({ name, l, sale }) => {
+    const base = { name, sub: sellerLabel(sellerOf(l, sale)), tag: !sale && isResale(store, name) ? 'Resale' : undefined };
+    if (sale) return { ...base, price: fullUsd(sale.usd), priceSub: inBtc(mkt, sale.usd), time: `${longLeft(Date.now() - sale.t)} ago`, timeSub: longDate(sale.t) };
+    if (l.type === 'auction') {
+      const usd = minNextBid(l);
+      const bids = l.bids ? `${l.bids} bid${l.bids === 1 ? '' : 's'}` : null;
+      return { ...base, price: fullUsd(usd), priceSub: [inBtc(mkt, usd), bids].filter(Boolean).join(' · '), time: longLeft(l.endsAt - Date.now()), timeSub: longDate(l.endsAt) };
+    }
+    return { ...base, price: fullUsd(l.price), priceSub: inBtc(mkt, l.price), time: `${longLeft(Date.now() - l.t)} ago`, timeSub: longDate(l.t) };
+  });
+  const png = renderFragBoard({
+    title: BOARD_TITLE[filter], filterLabel: FILTERS[filter], sortLabel: SORTS[sort], columns: BOARD_COLS[filter], rows,
+    empty: filter === 'sold' ? 'Nothing sold yet.' : `Nothing ${filter === 'auction' ? 'on auction' : 'for sale'} right now.`,
+    footer: pages > 1 ? `Page ${page + 1} of ${pages}` : undefined,
+  });
+  return png ? new AttachmentBuilder(png, { name: 'frag.png' }) : null;
+}
+
 /** The market: filter dropdown, username dropdown, sort dropdown, pages. Picking a username opens it in place. */
 async function openBoard(ctx, filter = 'auction') {
   const { store, user } = ctx;
@@ -367,11 +453,17 @@ async function openBoard(ctx, filter = 'auction') {
       return {
         embeds: [detailEmbed(store, selected)],
         components: [...namesMenu, new ActionRowBuilder().addComponents(buttons)],
+        files: [], attachments: [],
         allowedMentions: { parse: [] },
       };
     }
 
-    const embed = makeEmbed({
+    const pic = boardPicture(store, ctx.market, filter, sort, shown, page, pages);
+    const embed = pic ? makeEmbed({
+      color: 0x0b0b0c,
+      description: `\`${P}frag sell <name> <price>\` · \`${P}frag auction <name> <min bid> [1d]\``,
+      footer: 'Pick a username below to buy or bid · play-money coins only',
+    }).setImage('attachment://frag.png') : makeEmbed({
       title: 'Buy and Sell Usernames',
       thumbnail: iconImage('pencil'),
       color: COLORS.info,
@@ -386,6 +478,7 @@ async function openBoard(ctx, filter = 'auction') {
     });
     return {
       embeds: [embed],
+      files: pic ? [pic] : [], attachments: [],
       allowedMentions: { parse: [] },
       components: [
         new ActionRowBuilder().addComponents(new StringSelectMenuBuilder().setCustomId('fr_filter').addOptions(
@@ -407,12 +500,16 @@ async function openBoard(ctx, filter = 'auction') {
     };
   };
 
+  // Look up every seller's username first (all tabs), so the board shows them straight away.
+  const preload = () => loadSellers(ctx.client, Object.keys(FILTERS).flatMap((f) => entries(store, f, 'high'))).catch(() => false);
+  await preload();
   const msg = await ctx.reply(render());
   const refresh = (i) => (i && !i.replied && !i.deferred ? i.update(render()) : msg.edit(render())).catch(() => {});
   const collector = msg.createMessageComponentCollector({ time: FRAG.viewMs });
   collector.on('collect', safeHandler('frag-board', async (i) => {
     collector.resetTimer();
     if (i.customId.startsWith('fd_')) return handleAction(i, ctx, selected, refresh); // anyone can buy / bid
+    if (sellerNames.size < 500) await preload(); // new sellers since the board opened
     if (i.user.id !== user.id) return i.reply({ content: `Open your own with \`${P}frag\`.`, flags: MessageFlags.Ephemeral });
     if (i.customId === 'fr_name') selected = i.values[0].split(':').slice(1).join(':');
     if (i.customId === 'fr_back') selected = null;
@@ -431,6 +528,7 @@ async function openDetail(ctx, name) {
   if (!new RegExp(`^[a-z0-9_.]{2,${USERNAMES.maxLen}}$`).test(name)) { // 2-letter names (from tickets) can be traded too
     return ctx.fail(`Usernames are ${USERNAMES.minLen}–${USERNAMES.maxLen} characters: letters, numbers, \`_\` and \`.\`.`);
   }
+  await loadUser(ctx.client, names(store)[name]?.owner); // owner's profile picture for the page
   const view = () => {
     const buttons = actionButtons(store, name);
     return { embeds: [detailEmbed(store, name)], components: buttons.length ? [new ActionRowBuilder().addComponents(buttons)] : [], allowedMentions: { parse: [] } };

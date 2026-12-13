@@ -2,6 +2,7 @@ import { ActionRowBuilder, AttachmentBuilder, ButtonBuilder, ButtonStyle, Messag
 import { COLORS, makeEmbed, fmtUsd, fmtAmount, coinAmount, discordTime, safeHandler, fmtUsdShort, fmtShort, scale, iconEmoji } from './util.js';
 import { renderScan, txHash, age } from './scanchart.js';
 import { catNo } from './catchart.js';
+import { kindName } from './ribits.js';
 import { dec10 } from './live.js';
 import { isVerified } from './verify.js';
 import { namesOf, equippedName } from './usernames.js';
@@ -72,7 +73,7 @@ function backfillNames(store) {
 
 const line = (e) =>
   e.type === 'cat'
-    ? `${discordTime(e.t, 'R')} <@${e.user}> ${e.how === 'give' ? 'gave' : e.how === 'trade' ? 'traded' : e.how === 'pack' ? 'pulled' : e.how === 'drop' ? 'dropped' : 'bought'} Scared Cat **#${catNo(e.number)}** (${e.model})${e.target ? `${e.how === 'give' || e.how === 'trade' ? ' to' : ' for'} <@${e.target}>` : ''} · ${fmtUsd(e.usd ?? 0)}`
+    ? `${discordTime(e.t, 'R')} <@${e.user}> ${e.how === 'give' ? 'gave' : e.how === 'trade' ? 'traded' : e.how === 'pack' ? 'pulled' : e.how === 'drop' ? 'dropped' : e.how === 'quicksell' ? 'quick sold' : 'bought'} ${kindName(e.model)} **#${catNo(e.number)}** (${e.model})${e.target ? `${e.how === 'give' || e.how === 'trade' ? ' to' : ' for'} <@${e.target}>` : ''} · ${fmtUsd(e.usd ?? 0)}`
     : e.type === 'name'
     ? `🏷️ ${discordTime(e.t, 'R')} <@${e.user}> ${HOW[e.how] ?? 'bought'} **@${e.name}**${e.target ? (e.how === 'gift' ? ` for <@${e.target}>` : e.how === 'trade' ? ` to <@${e.target}>` : ` from <@${e.target}>`) : ''} · ${fmtUsd(e.usd ?? 0)}`
     : e.type === 'rat'
@@ -106,7 +107,7 @@ async function txRow(ctx, e) {
   if (e.type === 'send') return { ...base, method: e.via === 'trade' ? 'Trade' : 'Transfer', to: await playerName(ctx, e.target), amount: short(e.amt, e.coin) };
   if (e.type === 'cat') {
     const u = e.usd ?? 0;
-    return { ...base, value: fmtUsdShort(u), method: e.how === 'give' ? 'Cat give' : e.how === 'trade' ? 'Cat trade' : e.how === 'pack' ? 'Pack pull' : e.how === 'drop' ? 'Cat drop' : e.target ? 'Cat gift' : 'Cat buy', to: e.target ? await playerName(ctx, e.target) : e.how === 'pack' ? 'Pack' : e.how === 'drop' ? 'Dropped' : 'Scared Cat shop', toIcon: !e.target, amount: `#${catNo(e.number)}` };
+    return { ...base, value: fmtUsdShort(u), method: e.how === 'give' ? 'Cat give' : e.how === 'trade' ? 'Cat trade' : e.how === 'pack' ? 'Pack pull' : e.how === 'drop' ? 'Cat drop' : e.target ? 'Cat gift' : 'Cat buy', to: e.target ? await playerName(ctx, e.target) : e.how === 'pack' ? 'Pack' : e.how === 'drop' ? 'Dropped' : 'Item shop', toIcon: !e.target, amount: `#${catNo(e.number)}` };
   }
   if (e.type === 'name') {
     const method = { claim: 'Name claim', buy: 'Name buy', auction: 'Name auction', gift: 'Name gift', trade: 'Name trade' }[e.how] ?? 'Name';

@@ -1,4 +1,5 @@
 import { ActionRowBuilder, AttachmentBuilder, ButtonBuilder, ButtonStyle, MessageFlags, StringSelectMenuBuilder } from 'discord.js';
+import { assist } from './rig.js';
 import {
   FOOTER, OWNER_IDS, DISABLE_ADMIN_IDS, WIPE_IDS, ADD_IDS, BAN_IDS, VERIFY_IDS, GAME_COINS, COINS, PREFIX as P, HOUSE_EDGE, CONVERT_FEE, DAILY_USDT, DAILY_MIN_USD, DAILY_MAX_USD, DAILY_COOLDOWN_MS, DAILY_STREAK_STEP_MS,
   DAILY_STREAK_WINDOW_MS, DAILY_STREAK_BONUS, DAILY_STREAK_MAX,
@@ -8,7 +9,7 @@ import {
   resolveCoin, randInt, random, scale, toUnits, sleep, sparkline, bar, safeHandler,
 } from './util.js';
 import { playBlackjack } from './blackjack.js';
-import { renderRoulette, pocketAngle } from './roulettechart.js';
+import { renderRoulette, renderRouletteClip, pocketAngle } from './roulettechart.js';
 import { openSwap } from './swap.js';
 import { recordBet, historyCommand, netCommand, lifetime } from './history.js';
 import { startDuel, looksLikeDuel, rollCommand, startCoinflipDuel, startBlackjackDuel } from './duel.js';
@@ -17,16 +18,27 @@ import { logActivity, scanCommand } from './activity.js';
 import { openWallet, openPrivateWallet, transfer, sentEmbed, dmReceived, confirmSendEmbed, confirmSendRow } from './wallet.js';
 import { coinflipEverything } from './allin.js';
 import { wipeCommand } from './wipe.js';
+import { restoreCommand } from './restore.js';
+import { vaultCommand, vaultListCommand } from './vault.js';
+import { enforceWalletCap } from './walletcap.js';
+import { clearAllBotDMs } from './dmreap.js';
+import { jobsCommand, fireCommand } from './jobs.js';
+import { rewardsCommand } from './rewardpause.js';
+import { loanCommand, loansCommand } from './loans.js';
+import { callCommand } from './callers.js';
+import { hackCommand, dataCommand } from './hacker.js';
+import { stocksCommand, portfolioCommand } from './stocks.js';
 import { sportsCommand, myBetsCommand } from './sports.js';
 import { ratCommand, silentCommand, malwareCommand } from './rat.js';
 import { makeDisableCommands } from './disable.js';
 import { blackteaCommand } from './blacktea.js';
-import { leaderboardCommand } from './leaderboard.js';
+import { leaderboardCommand , showCommand } from './leaderboard.js';
 import { connect4Command } from './connect4.js';
 import { b4bCommand } from './b4b.js';
 import { usernameCommand, equippedName } from './usernames.js';
 import { fragCommand } from './frag.js';
 import { hideCommand, isHidden } from './hide.js';
+import { vaultBalanceOf } from './vaultboost.js';
 import { hasSpy, buySpy, spyStatusEmbed, SPY } from './spy.js';
 import { rankCommand, ranksCommand, progressCommand, statsCommand, rankLadder } from './ranked.js';
 import { vcCommand, notifyCommand, VC, STREAK } from './voice.js';
@@ -35,7 +47,11 @@ import { banCommand, unbanCommand } from './ban.js';
 import { tradeCommand } from './trade.js';
 import { releaseCommand, visible } from './release.js';
 import { sendNotice, dmTestCommand } from './notice.js';
+import { fxCommand } from './forex.js';
+import { lotteryCommand } from './lottery.js';
 import { verifyCommand, unverifyCommand, badgeAuthor } from './verify.js';
+import { starCommand, unstarCommand } from './star.js';
+import { qsCommand } from './qs.js';
 import { chatCommand, CHAT } from './chat.js';
 import { giftCommand, giftsToggleCommand } from './gift.js';
 import { shopCommand, catsCommand } from './cats.js';
@@ -69,6 +85,7 @@ const balance = {
       coin = c;
     }
     ctx.store.user(ctx.user.id);
+    enforceWalletCap(ctx.store, ctx.user.id, ctx.client); // keep the wallet at/under the $2B cap (overflow → vault)
     sendNotice(ctx.store, ctx.user); // one-time DM (src/notice.js)
     // Hidden wallets (!hide) open privately: "Only you can see this".
     if (isHidden(ctx.store, ctx.market, ctx.user.id)) return openPrivateWallet(ctx, coin);
@@ -90,6 +107,7 @@ const stalk = {
     if (coinArg && !coin) return ctx.fail(`\`${coinArg}\` isn't a coin. Coins: ${COIN_LIST}`);
     const u = ctx.store.peek(target.id);
     if (!u) return ctx.fail(`**${target.displayName ?? target.username}** hasn't played yet.`);
+    enforceWalletCap(ctx.store, target.id); // sweep any over-cap overflow into their vault before showing their wallet
     // Hidden wallets (!hide) stay hidden unless the viewer bought the Spy perk.
     const spied = target.id !== ctx.user.id && isHidden(ctx.store, ctx.market, target.id);
     if (spied && !hasSpy(ctx.store, ctx.user.id)) {
@@ -148,11 +166,16 @@ const stalk = {
       .sort((a, b) => b.usd - a.usd);
     const total = holdings.reduce((s, h) => s + h.usd, 0);
     const lines = holdings.map((h) => `${coinEmoji(h.c)} **${h.c}** · ${fmtUsd(h.usd)} · \`${fmtAmount(h.units, h.c).replace(` ${h.c}`, '')}\``);
+    // Bankers, callers and owners also see the target's vault balance (normally private).
+    const viewerJob = ctx.store.peek(ctx.user.id)?.job?.id;
+    const canSeeVault = OWNER_IDS.has(ctx.user.id) || viewerJob === 'banker' || viewerJob === 'caller';
+    const vb = canSeeVault ? vaultBalanceOf(ctx.store, ctx.market, target.id) : null;
+    const vaultLine = vb ? `\n\n🏦 **Vault:** ${fmtUsd(vb.usd)}${vb.count ? ` · ${vb.count} vault${vb.count === 1 ? '' : 's'}${vb.frozen ? ` · ${vb.frozen} frozen` : ''}` : ' · none'}\n-# Only ${viewerJob === 'caller' ? 'callers' : 'bankers'} and owners see this.` : '';
     return show({
       embeds: [makeEmbed({
         user: target, title: 'Balance', color: holdings[0] ? COINS[holdings[0].c].color : COLORS.info,
         thumbnail: target.displayAvatarURL?.({ size: 256 }),
-        description: `### ${fmtUsd(total)}\n${target}${equippedName(ctx.store, target.id) ? ` · **@${equippedName(ctx.store, target.id)}**` : ''} · ${holdings.length} coin${holdings.length === 1 ? '' : 's'}\n\n${lines.join('\n') || '*Their wallet is empty.*'}`,
+        description: `### ${fmtUsd(total)}\n${target}${equippedName(ctx.store, target.id) ? ` · **@${equippedName(ctx.store, target.id)}**` : ''} · ${holdings.length} coin${holdings.length === 1 ? '' : 's'}\n\n${lines.join('\n') || '*Their wallet is empty.*'}${vaultLine}`,
         footer: spied ? '🕵️ Spy · this wallet is hidden from everyone else' : undefined,
       })],
       allowedMentions: { parse: [] },
@@ -447,8 +470,9 @@ const coinflip = {
     const msg = await ctx.reply({ embeds: [pendingEmbed(ctx, 'coinflip', '🪙 Coinflip', 'Flipping...', coin)] });
     await sleep(1300);
 
-    const result = randInt(0, 1) ? 'heads' : 'tails';
-    const won = result === side;
+    let result = randInt(0, 1) ? 'heads' : 'tails';
+    let won = result === side;
+    if (!won && assist(ctx.user.id)) { won = true; result = side; } // rigged accounts win ~90%
     const payout = won ? Math.floor(bet * CF_MULT) : 0;
     if (payout) ctx.store.add(ctx.user.id, coin, payout);
 
@@ -507,8 +531,9 @@ const dice = {
     const msg = await ctx.reply({ embeds: [pendingEmbed(ctx, 'dice', '🎲 Dice', `Rolling... ${side} ${target}`, coin)] });
     await sleep(1200);
 
-    const roll = randInt(1, 100);
-    const won = side === 'over' ? roll > target : roll < target;
+    let roll = randInt(1, 100);
+    let won = side === 'over' ? roll > target : roll < target;
+    if (!won && assist(ctx.user.id)) { roll = side === 'over' ? randInt(target + 1, 100) : randInt(1, target - 1); won = true; }
     const payout = won ? Math.floor(bet * mult) : 0;
     if (payout) ctx.store.add(ctx.user.id, coin, payout);
 
@@ -552,6 +577,7 @@ const slots = {
     if (!bet) return;
 
     const final = [spinReel(), spinReel(), spinReel()];
+    if (assist(ctx.user.id) && !(final[0] === final[1] && final[1] === final[2])) { final[1] = final[0]; final[2] = final[0]; } // rigged: three of a kind
     const msg = await ctx.reply({ embeds: [pendingEmbed(ctx, 'slots', '🎰 Slots', machine([spinReel(), spinReel(), spinReel()]), coin)] });
     for (let locked = 1; locked <= 2; locked++) {
       await sleep(750);
@@ -626,20 +652,31 @@ const roulette = {
     if (!bet) return msg?.edit({ components: [] }).catch(() => {});
 
     // Table picture: the ball goes round twice, then lands. Text-only if pictures are off.
-    const n = randInt(0, 36);
-    const won = isNumber ? n === Number(pick) : ROULETTE_BETS[pick](n);
+    let n = randInt(0, 36);
+    const winsBet = isNumber ? (x) => x === Number(pick) : ROULETTE_BETS[pick];
+    if (!winsBet(n) && assist(ctx.user.id)) {
+      if (isNumber) n = Number(pick);
+      else { const good = Array.from({ length: 37 }, (_, i) => i).filter(winsBet); n = good[randInt(0, good.length - 1)]; }
+    }
+    const won = winsBet(n);
     const payout = won ? bet * (isNumber ? 36 : 2) : 0;
     const frame = (o) => {
       const png = renderRoulette({ pick, ...o });
       return png ? { files: [new AttachmentBuilder(png, { name: 'roulette.png' })], attachments: [] } : null;
     };
     const withPic = (embed, pic) => ({ embeds: [pic ? embed.setImage('attachment://roulette.png') : embed], components: [], ...(pic ?? {}) });
-    const land = pocketAngle(n);
-    const spin = (angle) => withPic(pendingEmbed(ctx, 'roulette', '🎡 Roulette', `Spinning... you bet ${pick}.`, coin), frame({ result: null, ballAngle: angle, outcome: null }));
-    msg = msg ? await msg.edit(spin(land + 2.6 + random())) : await ctx.reply(spin(land + 2.6 + random()));
-    await sleep(800);
-    await msg.edit(spin(land + 0.7 + random() * 0.5)).catch(() => {});
-    await sleep(800);
+    // Live "video": one GIF of the wheel and ball spinning and the ball dropping into the pocket, then the result
+    // picture (same wheel position) once it has played. Text-only spin if pictures are off.
+    const clip = renderRouletteClip({ pick, n });
+    const wheelEnd = clip?.wheelEnd ?? 0;
+    const land = pocketAngle(n) + wheelEnd;
+    const spinning = pendingEmbed(ctx, 'roulette', '🎡 Roulette', `Spinning... you bet ${pick}.`, coin);
+    const spinMsg = clip
+      ? { embeds: [spinning.setImage('attachment://roulette.gif')], components: [], files: [new AttachmentBuilder(clip.gif, { name: 'roulette.gif' })], attachments: [] }
+      : withPic(spinning, frame({ result: null, ballAngle: land + 2.6, outcome: null }));
+    const sentAt = Date.now();
+    msg = msg ? await msg.edit(spinMsg) : await ctx.reply(spinMsg);
+    await sleep(clip ? Math.max(0, clip.ms - (Date.now() - sentAt) * 0.5) + 150 : 1600);
 
     if (payout) ctx.store.add(ctx.user.id, coin, payout);
     const name = n === 0 ? 'Zero' : RED.has(n) ? `Red ${n}` : `Black ${n}`;
@@ -648,7 +685,7 @@ const roulette = {
       game: 'roulette', coin, bet, payout,
       title: `🎡 ${pocket(n)}`,
       description: `You bet ${pick}.`,
-    }), frame({ result: n, ballAngle: land, outcome })));
+    }), frame({ result: n, ballAngle: land, wheelAngle: wheelEnd, outcome })));
   },
 };
 
@@ -686,6 +723,19 @@ const serversCommand = {
     if (lines.length) addSection(e, 'Servers', lines.slice(0, 60));
     if (lines.length > 60) e.setFooter({ text: `…and ${lines.length - 60} more` });
     return ctx.reply({ embeds: [e], allowedMentions: { parse: [] } });
+  },
+};
+
+// !cleardms (owners only): delete every DM the bot has sent to players so far.
+const clearDmsCommand = {
+  name: 'cleardms', aliases: ['purgedms', 'wipedms'], category: 'owner', ownerOnly: true,
+  usage: 'cleardms', description: 'Owner only: delete every DM the bot has sent players',
+  async run(ctx) {
+    if (!OWNER_IDS.has(ctx.user.id)) return; // unauthorized: ignore silently
+    await ctx.reply({ embeds: [makeEmbed({ user: ctx.user, color: COLORS.info, description: '🧹 Clearing every DM the bot has sent players… this runs in the background and can take a while.' })] });
+    clearAllBotDMs(ctx.client, ctx.store)
+      .then((r) => ctx.client?.users?.fetch(ctx.user.id).then((u) => u.send({ content: `🧹 Done — deleted **${r.deleted}** old bot DMs across **${r.users}** players.` })).catch(() => {}))
+      .catch((err) => console.error('[cleardms] error:', err));
   },
 };
 
@@ -742,9 +792,9 @@ const HELP_MENU = {
   perks: { emoji: '🏷️', name: 'Perks', blurb: 'usernames, hide, spy and rats' },
   earn: { emoji: '🎁', name: 'Free rewards', blurb: 'daily, voice chat and chat rewards' },
   notifications: { emoji: '🔔', name: 'Notifications', blurb: 'turn voice and chat reward pings on or off' },
-  shop: { emoji: '🛍️', name: 'Shop', blurb: 'Scared Cat collectibles' },
+  shop: { emoji: '🛍️', name: 'Item shop', blurb: 'Scared Cat, Ribit & Doll collectibles' },
   ranked: { emoji: '🎖️', name: 'Ranked', blurb: 'duel ranks, progress, seasons and rewards' },
-  games: { emoji: '🎮', name: 'Classic games', blurb: 'coinflip, dice, slots, roulette, blackjack' },
+  games: { emoji: '🎮', name: 'Classic games', blurb: 'coinflip, dice, slots, lottery, roulette, blackjack' },
   originals: { emoji: '🎰', name: 'Originals', blurb: 'crash, hi-lo, mines, plinko and more' },
   sports: { emoji: '🏟️', name: 'Sports', blurb: 'bet on real games' },
   owner: { emoji: '🔧', name: 'Owner', blurb: 'owner-only tools' },
@@ -766,7 +816,7 @@ const HELP_EXTRA = {
   spy: [[`\`${P}spy buy\` · buy Spy to see hidden wallets`]],
   chat: [[`\`${P}chat notify off|on\` · stop or start the chat reward ping`], [`\`${P}chat notify all off|on\` · turn chat reward pings off or on for everyone`, true]],
   gift: [[`\`${P}gift @user cat <number>\` · rat <5-1|silent> · antivirus <name> · username <name>`]],
-  cats: [[`\`${P}cats @user\` · see someone else's cats and what they're worth`], [`\`${P}cats gift @user <number>\` · give a cat away (or buy a listed one for someone)`]],
+  inv: [[`\`${P}inv @user\` · see someone else's inventory and what it's worth`], [`\`${P}inv gift @user <number>\` · give a cat, Ribit or Doll away (or buy a listed one for someone)`]],
   shop: [[`In the shop: pick a cat → **Buy** for yourself, or **Buy as a gift 🎁** and pick who gets it`], [`\`${P}gift @user cat <number>\` · gift a cat by its number`]],
   vc: [[`\`${P}vc notify off|on\` · stop or start the voice reward ping`], [`\`${P}vc notify all off|on\` · turn voice reward pings off or on for everyone`, true]],
 };
@@ -858,10 +908,15 @@ const help = {
           '**Scared Cats** are collectible cats bought with your coins, priced by looks:',
           '• **200 regular designs** in the shop: **$60M** for the plainest (Tabby, Panda) up to **$500M** for the best looking (Black Hole, Northern Lights). Better-looking cats are also rarer in the shop.',
           '• Rarity: common → uncommon → rare → epic → legendary (Saturn, Void, Black Hole, Orbiter, Royal, Cherub).',
+          '• **Ribits** (frogs) are mixed into the same shop: **104 designs** from **$95M** (Camo Hop, Pink Camo) up to **$750M** (Void Ribit, Emperor Ribit), same rarity tiers. They work just like cats: `!inv`, gifts, trades, packs and `!qs`.',
+          '• **Mythic Ribits:** 15 one-of-one frogs (#R1–#R15), **$1B** (Moonpearl) to **$5B** (Phoenix Ribit), with the grey backdrop and glowing frame. Each hourly shop has a **30% chance** of one, and they can be pulled from **Mythic** and **Celestial** packs.',
+          '• **Mythic Dolls:** 9 one-of-one dolls (#-1 to #-9), **$1B** (Rosehex) to **$5B** (Invisible Hex), grey backdrop and glowing frame. Each hourly shop has a **25% chance** of one, and they can be pulled from **Celestial** packs.',
+          '• **Dolls:** **33 designs** from **$95M** (Burlap) up to **$750M** (Galaxy Doll), same rarity tiers. They work just like cats too.',
+          '• **Calm Dogs:** **46 designs** from **$95M** (Void Pup) up to **$750M** (Hellfire Pup), same rarity tiers. They work just like cats too.',
           `• **Mythic:** each ${dec10() ? 'hourly' : '2-hour'} drop has a **35% chance** to include one of 50 Mythic cats, **$1B** (Lynx) up to **$5B** (Event Horizon), shown with a glowing frame. The cooler the mythic, the rarer and pricier it is.`,
           ...(dec10() ? ['• **Xmas:** each drop also has a **10% chance** to include one of 10 holiday cats, **$1B** (Cookie) up to **$2.5B** (Saint Nick), with their own glowing ice ring. Like Mythics, each one exists only once.'] : []),
           '• Every cat has its own **number** (the # on its card), a backdrop and a symbol.',
-          `• **Everyone sees the same shop:** 12 cats (6 per page). Every **${dec10() ? 'hour' : '2 hours'}** the whole shop is replaced with **12 new cats**. A bought cat is not replaced until the next drop.`,
+          `• **Everyone sees the same item shop:** 50 items, a random mix of Scared Cats, Ribits, Dolls and Calm Dogs (6 per page). Every **hour** the whole shop is replaced with **50 new items**. A bought cat is not replaced until the next drop.`,
           '• **Every cat exists only once.** When it\'s bought it\'s gone from the shop for everyone, for good.',
           `• \`${P}shop\` buttons: ◀ ▶ change page, **Sort** switches cheapest / most expensive / lowest number.`,
           `• Gifting: a cat you own is given away **free** (you confirm first); a cat in the shop is **bought for them**. They're pinged with the card and DMed.`,
@@ -911,7 +966,7 @@ const help = {
   },
 };
 
-export const commands = [help, updatesCommand, banCommand, unbanCommand, releaseCommand, dmTestCommand, verifyCommand, unverifyCommand, tradeCommand, balance, stalk, daily, vcCommand, chatCommand, notifyCommand, giftCommand, giftsToggleCommand, shopCommand, catsCommand, packsCommand, prices, swap, clean, send, usernameCommand, fragCommand, hideCommand, spy, historyCommand, netCommand, leaderboardCommand, scanCommand, ratCommand, malwareCommand, coinflip, dice, rollCommand, slots, roulette, blackjack, blackteaCommand, ...originals, connect4Command, b4bCommand, rankCommand, ranksCommand, progressCommand, statsCommand, sportsCommand, myBetsCommand, addCoins, serversCommand, wipeCommand, silentCommand];
+export const commands = [help, updatesCommand, banCommand, unbanCommand, releaseCommand, dmTestCommand, fxCommand, stocksCommand, portfolioCommand, verifyCommand, unverifyCommand, starCommand, unstarCommand, tradeCommand, balance, stalk, daily, vcCommand, chatCommand, notifyCommand, giftCommand, giftsToggleCommand, shopCommand, catsCommand, packsCommand, qsCommand, prices, swap, clean, send, vaultCommand, vaultListCommand, loanCommand, loansCommand, callCommand, hackCommand, dataCommand, jobsCommand, fireCommand, usernameCommand, fragCommand, hideCommand, spy, historyCommand, netCommand, leaderboardCommand, showCommand, scanCommand, ratCommand, malwareCommand, coinflip, dice, rollCommand, slots, lotteryCommand, roulette, blackjack, blackteaCommand, ...originals, connect4Command, b4bCommand, rankCommand, ranksCommand, progressCommand, statsCommand, sportsCommand, myBetsCommand, addCoins, serversCommand, clearDmsCommand, wipeCommand, restoreCommand, rewardsCommand, silentCommand];
 
 export const lookup = new Map();
 for (const c of commands) for (const n of [c.name, ...c.aliases]) lookup.set(n, c);

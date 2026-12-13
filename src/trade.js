@@ -88,7 +88,7 @@ export function tradeProblem(store, t) {
       if (names(store)[n]?.owner !== uid) return `<@${uid}> doesn't own **@${n}** anymore.`;
       if (listingOf(store, n)) return `**@${n}** is listed on \`${P}frag\`. Take it off first.`;
     }
-    for (const n of o.cats) if (catByNum(store, n)?.owner !== uid) return `<@${uid}> doesn't own Scared Cat #${catNo(n)} anymore.`;
+    for (const n of o.cats) if (catByNum(store, n)?.owner !== uid) return `<@${uid}> doesn't own #${catNo(n)} anymore.`;
     // the 50-username cap (owners have none): you can't end up with more names than the cap by trading
     const incoming = t.offers[other].names.length;
     if (incoming > o.names.length && !NO_NAME_CAP_IDS.has(uid)) {
