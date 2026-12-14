@@ -10,6 +10,7 @@ import {
 import { recordBet } from './history.js';
 import { announceRankUps } from './ranked.js';
 import { coinProblem, biggestCoin, isAllWord, confirmAllIn } from './gamekit.js';
+import { topUpFromVault, vaultSpendUsd } from './usernames.js';
 import { handValue } from './blackjack.js';
 import { renderBjDuel } from './bjchart.js';
 import { renderRpsDuel } from './rpschart.js';
@@ -40,6 +41,23 @@ export function refundOpenDuels(store) {
 
 // ───────────────────────────── Shared challenge flow ─────────────────────────────
 
+// Wallet short? The rest of a stake can come from the player's vault (like casino bets, usernames.js topUpFromVault).
+/** Can this player cover `stake` of `coin` with their wallet plus their vault? */
+function canCover(store, market, uid, coin, stake) {
+  const short = stake - store.get(uid, coin);
+  return short <= 0 || vaultSpendUsd(store, market, uid) + 0.005 >= market.usd(coin, short);
+}
+/** Takes the stake, moving whatever the wallet is missing in from the vault first. Returns true if taken. */
+function takeStake(store, market, uid, coin, stake) {
+  const short = stake - store.get(uid, coin);
+  if (short > 0 && canCover(store, market, uid, coin, stake)) topUpFromVault(store, market, uid, coin, short);
+  return store.take(uid, coin, stake);
+}
+const shortText = (store, market, uid, coin, stake) => {
+  const inVault = vaultSpendUsd(store, market, uid);
+  return `You need ${fmtAmount(stake, coin)} (${fmtUsd(market.usd(coin, stake))}). You have ${fmtAmount(store.get(uid, coin), coin)} in your wallet${inVault > 0 ? ` and ${fmtUsd(inVault)} in your vault` : ''}.`;
+};
+
 /** Reads "@user coin amount [extras…]" in any order. Returns null after replying with an error. */
 async function parseChallenge(ctx) {
   const userArg = ctx.args.find(isUserArg);
@@ -57,7 +75,7 @@ async function parseChallenge(ctx) {
   const balance = ctx.store.get(ctx.user.id, coin);
   const stake = parseAmount(others[0], coin, balance, ctx.market.prices[coin]);
   if (!stake) { await ctx.fail('Enter a stake like `$10`, `0.5` or `all`.'); return null; }
-  if (balance < stake) { await ctx.fail(`You only have \`${fmtAmount(balance, coin)}\`.`); return null; }
+  if (!canCover(ctx.store, ctx.market, ctx.user.id, coin, stake)) { await ctx.fail(shortText(ctx.store, ctx.market, ctx.user.id, coin, stake)); return null; }
   if (duels.has(ctx.user.id)) { await ctx.fail("You're already in a duel. Finish it first."); return null; }
   if (duels.has(target.id)) { await ctx.fail(`${target} is already in a duel.`); return null; }
   if (/^(all|max)$/i.test(others[0] ?? '') && !(await confirmAllIn(ctx, coin, stake, 'stake'))) return null;
@@ -105,17 +123,22 @@ async function challenge(ctx, p, { game, title, rules }) {
         return i.reply({ content: i.user.id === user.id ? `Waiting for ${nameOf(target)} to accept.` : "This wager isn't for you.", flags: MessageFlags.Ephemeral });
       }
       if (duels.has(user.id) || duels.has(target.id)) return i.reply({ content: 'One of you is already in another duel.', flags: MessageFlags.Ephemeral });
-      if (store.get(target.id, coin) < stake) {
-        return i.reply({ content: `You need ${fmtAmount(stake, coin)} to accept. You have ${fmtAmount(store.get(target.id, coin), coin)}.`, flags: MessageFlags.Ephemeral });
+      if (!canCover(store, market, target.id, coin, stake)) {
+        return i.reply({ content: shortText(store, market, target.id, coin, stake), flags: MessageFlags.Ephemeral });
       }
       settled = true;
       collector.stop();
-      if (!store.take(user.id, coin, stake)) {
+      if (!takeStake(store, market, user.id, coin, stake)) {
         await i.deferUpdate();
         await close(`${user} no longer has enough ${coin}. Wager cancelled.`);
         return resolve(null);
       }
-      store.take(target.id, coin, stake);
+      if (!takeStake(store, market, target.id, coin, stake)) { // can't happen after the check above, but never take one stake only
+        store.add(user.id, coin, stake);
+        await i.deferUpdate();
+        await close(`${target} no longer has enough ${coin}. Wager cancelled.`);
+        return resolve(null);
+      }
 
       const d = { id: msg.id, game, title, a: user, b: target, coin, stake, store, market, msg, channel: msg.channel, timer: null };
       duels.set(user.id, d);

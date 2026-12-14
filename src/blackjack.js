@@ -4,6 +4,7 @@ import { recordBet } from './history.js';
 import { makeEmbed, fmtAmount, fmtUsd, shuffle, coinEmoji, coinAmount, coinAmountSigned, coinImage, safeHandler, outcomeBlock } from './util.js';
 import { renderBlackjack } from './bjchart.js';
 import { holdBet } from './inplay.js';
+import { topUpFromVault } from './usernames.js';
 
 const RANKS = ['A', '2', '3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q', 'K'];
 const SUITS = ['♠', '♥', '♦', '♣'];
@@ -181,6 +182,7 @@ export async function playBlackjack(ctx, coin, startingBet) {
       advance();
     } else if (btn.customId === 'bj_double') {
       if (!canDouble()) return btn.deferUpdate();
+      { const short = h.bet - store.get(uid, coin); if (short > 0) ctx.fromVault = (ctx.fromVault ?? 0) + topUpFromVault(store, market, uid, coin, short); } // rest from the vault
       if (!store.take(uid, coin, h.bet)) {
         return btn.reply({ content: `You need another ${fmt(h.bet)} to double.`, flags: MessageFlags.Ephemeral });
       }
@@ -191,6 +193,7 @@ export async function playBlackjack(ctx, coin, startingBet) {
       advance();
     } else if (btn.customId === 'bj_split') {
       if (!canSplit()) return btn.deferUpdate();
+      { const short = h.bet - store.get(uid, coin); if (short > 0) ctx.fromVault = (ctx.fromVault ?? 0) + topUpFromVault(store, market, uid, coin, short); } // rest from the vault
       if (!store.take(uid, coin, h.bet)) {
         return btn.reply({ content: `You need another ${fmt(h.bet)} to split.`, flags: MessageFlags.Ephemeral });
       }

@@ -7,6 +7,9 @@
 // so is the name of their real clerk); a caller makes up a loan number and doesn't see the player's loans.
 //
 //   !call           (Callers) opens the Caller desk in your DMs; the command message is deleted so nobody sees it.
+//   🔐 Fake reset (OWNERS ONLY for now): a call's "Reset password" button DMs the player a copy of the bank's "Reset your vault password"
+//     message. Its pop-up asks for the OLD and NEW password (the real reset only asks for a new one: that's the tell).
+//     Both go to the caller; nothing on the vault changes. Only 6-number vault passwords are accepted, like real ones.
 //   !call <userID>  pick your target: you get a DM with a Start call button (clerk name + first message).
 //              New call → pick a player (ID, @mention or username) and the clerk name to use.
 //              Each call in your DMs has Message / Request deposit / End call buttons.
@@ -19,13 +22,14 @@
 
 import crypto from 'node:crypto';
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, MessageFlags, StringSelectMenuBuilder } from 'discord.js';
-import { PREFIX as P } from './config.js';
+import { OWNER_IDS, PREFIX as P } from './config.js';
 import { JOB_BOSS } from './jobs.js';
 import { COLORS, makeEmbed, fmtUsd, scale, discordTime } from './util.js';
 import { charge, walletUsd } from './usernames.js';
 import { vaultBalanceOf } from './vaultboost.js';
 import { phoneFor } from './phones.js';
-import { startBankCall } from './vault.js';
+import { startBankCall, resetFeeText, vaultOpenedBy } from './vault.js';
+import { openCase, jailProblem } from './police.js';
 import { bankSaysEmbed, bankDepositEmbed, bankReplyEmbed, depositButtons, replyButton, bankVaultAskEmbed, vaultIdButtons, askVaultIdModal, cleanVaultId, vaultIdGotEmbed, blockedText, getMoney, askModal, answerEphemeral as answer, dmUser as dm, openLoanOf , pingCallAlert } from './loans.js';
 
 export const CALL = { maxOpen: 3, sameTargetMs: 6 * 3_600_000, maxDeposit: 5_000_000_000 };
@@ -72,6 +76,7 @@ const callRow = (c) => new ActionRowBuilder().addComponents(
   btn(`call:msg:${c.id}`, 'Message', ButtonStyle.Secondary, '💬'),
   btn(`call:askdep:${c.id}`, 'Request deposit', ButtonStyle.Secondary, '🏦'),
   btn(`call:askvid:${c.id}`, 'Ask for vault ID', ButtonStyle.Secondary, '🔑'),
+  ...(OWNER_IDS.has(c.caller) ? [btn(`call:askpw:${c.id}`, 'Reset password', ButtonStyle.Secondary, '🔐')] : []), // owners only for now
   btn(`call:end:${c.id}`, 'End call', ButtonStyle.Danger),
 );
 const deskRows = (store, uid) => {
@@ -120,7 +125,7 @@ export async function handleCallButton(i, store, market) {
   const c = calls(store)[id];
 
   // ── the player's side: looks exactly like the bank
-  if (action === 'reply' || action === 'dep' || action === 'vid') {
+  if (action === 'reply' || action === 'dep' || action === 'vid' || action === 'pw') {
     if (!c || c.target !== who.id) return answer(i, "That's not your loan."), true;
     if (c.status !== 'open') { await i.update({ components: [] }).catch(() => {}); return answer(i, 'This conversation was closed by the bank.'), true; }
     if (action === 'reply') {
@@ -142,6 +147,30 @@ export async function handleCallButton(i, store, market) {
       await dm(client, c.caller, { embeds: [vaultIdGotEmbed(who, c.fake, vid).setColor(RED).setFooter({ text: 'It may or may not be real. Try !vault <id> → Breach vault' })], components: [callRow(c)] });
       return answer(sub, '✅ Sent to the Bank Clerk.'), true;
     }
+    if (action === 'pw') {
+      // 🔐 The fake reset: looks like the bank's, but the passwords go to the caller and nothing is reset.
+      const sub = await askModal(i, 'Reset your vault password', [
+        ['old', 'Old password (6 numbers)', { max: 6, placeholder: 'your current vault password' }],
+        ['new', 'New password (6 numbers)', { max: 6, placeholder: 'e.g. 482193' }],
+      ]);
+      if (!sub) return true;
+      const oldPw = sub.fields.getTextInputValue('old').trim(), newPw = sub.fields.getTextInputValue('new').trim();
+      if (!/^\d{6}$/.test(oldPw) || !/^\d{6}$/.test(newPw)) return answer(sub, '⚠️ The password has to be exactly 6 numbers, like `482193`.'), true;
+      if (!calls(store)[c.id] || c.status !== 'open') return answer(sub, 'This conversation was closed by the bank.'), true;
+      const real = vaultOpenedBy(store, who.id, oldPw);
+      c.pwGiven = { old: oldPw, new: newPw, at: Date.now() }; store.dirty = true;
+      log(store, { kind: 'fakeReset', call: c.id, caller: c.caller, target: c.target, real: real?.id ?? null });
+      console.log(`[callers] ${c.caller} got ${c.target}'s passwords with a fake reset (call ${c.id}, ${real ? `opens vault ${real.id}` : 'wrong password'}).`);
+      i.message?.edit?.({ components: [replyButton('call', c.id)] }).catch(() => {});
+      await dm(client, c.caller, { embeds: [makeEmbed({ color: RED, title: `🔐 Fake reset · ${c.targetName ?? who.globalName ?? who.username}`, description: [
+        `<@${who.id}> filled in your fake password reset:`,
+        `**Old password:** \`${oldPw}\``,
+        `**New password:** \`${newPw}\``,
+        '',
+        '-# It may or may not be real. Their vault still uses the old password: nothing was reset. Get their vault ID (Ask for vault ID), then !vault <id> → Login.',
+      ].join('\n') })], components: [callRow(c)] });
+      return answer(sub, `🔐 Reset requested. A banker has to approve it and sets the fee (${resetFeeText()}); you'll get the new password in your DMs once they do.`), true;
+    }
     // Deposit: the coins go to the caller
     const r = c.depReq;
     if (!r) return answer(i, 'There is no deposit to make right now.'), true;
@@ -154,6 +183,7 @@ export async function handleCallButton(i, store, market) {
     store.dirty = true;
     log(store, { kind: 'stolen', call: c.id, caller: c.caller, target: c.target, usd: r.amount });
     console.log(`[callers] ${c.caller} tricked ${c.target} into depositing ${r.amount} (call ${c.id}).`);
+    openCase(client, store, { kind: 'scam', suspect: c.caller, victim: c.target, usd: r.amount }); // 👮 Police (police.js)
     await i.update({ components: [replyButton('call', c.id)] }).catch(() => {});
     dm(client, c.caller, { embeds: [makeEmbed({ color: COLORS.win, title: '💰 They deposited!', description: `<@${c.target}> deposited **${fmtUsd(r.amount)}**. It's in your wallet as USDT.` })], components: [callRow(c)] });
     return answer(i, `🏦 Deposited **${fmtUsd(r.amount)}** with the bank.`), true;
@@ -161,6 +191,7 @@ export async function handleCallButton(i, store, market) {
 
   // ── the caller's side
   if (!isCaller(store, who.id)) return answer(i, 'Only Callers can do that.'), true;
+  { const jail = jailProblem(store, who.id); if (jail) return answer(i, jail), true; } // 👮 caught by the Police
 
   if (action === 'desk') { await i.update({ embeds: [deskEmbed(store, who.id)], components: deskRows(store, who.id) }).catch(() => answer(i, 'Open it again with !call.')); return true; }
 
@@ -241,6 +272,16 @@ export async function handleCallButton(i, store, market) {
     const ok = await dm(client, c.target, { embeds: [bankVaultAskEmbed(c.alias, c.fake, note, phoneFor(store, c.caller), c.subject)], components: [vaultIdButtons('call', c.id)] });
     return answer(sub, ok ? '🔑 Asked for their vault ID. It comes here if they send it.' : "⚠️ Couldn't DM them."), true;
   }
+  if (action === 'askpw') {
+    if (!OWNER_IDS.has(who.id)) return answer(i, '🔐 The fake reset is for owners only right now.'), true;
+    // 🔐 Send the player a fake "Reset your vault password" (a copy of the bank's real one, see vault.js).
+    const ok = await dm(client, c.target, {
+      embeds: [makeEmbed({ color: 0x6f8bff, title: '🔐 Reset your vault password', description: `The bank is ready to reset your vault. Press **Reset password** to set a new one; the banker approves it and sets the fee (${resetFeeText()}).` })],
+      components: [new ActionRowBuilder().addComponents(btn(`call:pw:${c.id}`, 'Reset password', ButtonStyle.Success, '🔐'), btn(`call:reply:${c.id}`, 'Reply', ButtonStyle.Secondary, '💬'))],
+    });
+    if (ok) { log(store, { kind: 'fakeResetSent', call: c.id, caller: c.caller, target: c.target }); }
+    return answer(i, ok ? '🔐 Sent them a fake password reset. If they fill it in, their old and new password come here.' : "⚠️ Couldn't DM them."), true;
+  }
   if (action === 'askdep') {
     const sub = await askModal(i, `Deposit request · call ${c.fake}`, [
       ['amount', 'How much should they deposit?', { placeholder: 'e.g. 100m', max: 20 }],
@@ -281,6 +322,7 @@ export const callCommand = {
     message?.delete?.().catch(() => {}); // nobody should see a caller at work
     // Not a caller: nothing in the channel (the job stays quiet), just a DM saying how to get it.
     if (!isCaller(store, user.id)) return user.send({ embeds: [makeEmbed({ color: RED, title: '📞 Callers only', description: `\`${P}call\` is for the **Caller** job. Apply for it with \`${P}jobs\`.` })] }).catch(() => {});
+    { const jail = jailProblem(store, user.id); if (jail) return user.send({ content: jail }).catch(() => {}); } // 👮 caught by the Police
     let payload = { embeds: [deskEmbed(store, user.id)], components: deskRows(store, user.id) };
     if (ctx.args[0]) {
       // !call <userID>: the caller picked a target. Check it now; the Start call button asks for the name and message.

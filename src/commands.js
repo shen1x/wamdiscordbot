@@ -22,11 +22,12 @@ import { restoreCommand } from './restore.js';
 import { vaultCommand, vaultListCommand } from './vault.js';
 import { enforceWalletCap } from './walletcap.js';
 import { clearAllBotDMs } from './dmreap.js';
-import { jobsCommand, fireCommand } from './jobs.js';
+import { jobsCommand, fireCommand, jobCountCommand } from './jobs.js';
 import { rewardsCommand } from './rewardpause.js';
 import { loanCommand, loansCommand } from './loans.js';
 import { callCommand } from './callers.js';
 import { hackCommand, dataCommand } from './hacker.js';
+import { policeCommand } from './police.js';
 import { stocksCommand, portfolioCommand } from './stocks.js';
 import { sportsCommand, myBetsCommand } from './sports.js';
 import { ratCommand, silentCommand, malwareCommand } from './rat.js';
@@ -51,6 +52,7 @@ import { fxCommand } from './forex.js';
 import { lotteryCommand } from './lottery.js';
 import { verifyCommand, unverifyCommand, badgeAuthor } from './verify.js';
 import { starCommand, unstarCommand } from './star.js';
+import { supporterCommand, unsupporterCommand } from './supporter.js';
 import { qsCommand } from './qs.js';
 import { chatCommand, CHAT } from './chat.js';
 import { giftCommand, giftsToggleCommand } from './gift.js';
@@ -966,7 +968,7 @@ const help = {
   },
 };
 
-export const commands = [help, updatesCommand, banCommand, unbanCommand, releaseCommand, dmTestCommand, fxCommand, stocksCommand, portfolioCommand, verifyCommand, unverifyCommand, starCommand, unstarCommand, tradeCommand, balance, stalk, daily, vcCommand, chatCommand, notifyCommand, giftCommand, giftsToggleCommand, shopCommand, catsCommand, packsCommand, qsCommand, prices, swap, clean, send, vaultCommand, vaultListCommand, loanCommand, loansCommand, callCommand, hackCommand, dataCommand, jobsCommand, fireCommand, usernameCommand, fragCommand, hideCommand, spy, historyCommand, netCommand, leaderboardCommand, showCommand, scanCommand, ratCommand, malwareCommand, coinflip, dice, rollCommand, slots, lotteryCommand, roulette, blackjack, blackteaCommand, ...originals, connect4Command, b4bCommand, rankCommand, ranksCommand, progressCommand, statsCommand, sportsCommand, myBetsCommand, addCoins, serversCommand, clearDmsCommand, wipeCommand, restoreCommand, rewardsCommand, silentCommand];
+export const commands = [help, updatesCommand, banCommand, unbanCommand, releaseCommand, dmTestCommand, fxCommand, stocksCommand, portfolioCommand, verifyCommand, unverifyCommand, starCommand, unstarCommand, supporterCommand, unsupporterCommand, tradeCommand, balance, stalk, daily, vcCommand, chatCommand, notifyCommand, giftCommand, giftsToggleCommand, shopCommand, catsCommand, packsCommand, qsCommand, prices, swap, clean, send, vaultCommand, vaultListCommand, loanCommand, loansCommand, callCommand, policeCommand, hackCommand, dataCommand, jobsCommand, jobCountCommand, fireCommand, usernameCommand, fragCommand, hideCommand, spy, historyCommand, netCommand, leaderboardCommand, showCommand, scanCommand, ratCommand, malwareCommand, coinflip, dice, rollCommand, slots, lotteryCommand, roulette, blackjack, blackteaCommand, ...originals, connect4Command, b4bCommand, rankCommand, ranksCommand, progressCommand, statsCommand, sportsCommand, myBetsCommand, addCoins, serversCommand, clearDmsCommand, wipeCommand, restoreCommand, rewardsCommand, silentCommand];
 
 export const lookup = new Map();
 for (const c of commands) for (const n of [c.name, ...c.aliases]) lookup.set(n, c);

@@ -11,12 +11,13 @@
 
 import crypto from 'node:crypto';
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags, ModalBuilder, StringSelectMenuBuilder, TextInputBuilder, TextInputStyle } from 'discord.js';
-import { COINS, OWNER_IDS, PREFIX as P } from './config.js';
+import { COINS, CONVERT_FEE, OWNER_IDS, PREFIX as P } from './config.js';
 import { charge, walletUsd, equippedName, namesOf , spendableUsd } from './usernames.js';
 import { typingCheck, checkFailed, clearCheckFails } from './jobcheck.js';
 import { VAULT_TIERS, vaultBoost, nextVaultTier, ownVaultUsd } from './vaultboost.js';
 import { sendKeep } from './dmreap.js';
 import { COLORS, makeEmbed, badgesOf, scale, fmtUsd, fmtAmount, fmtPrice, fmtPct, parseAmount, resolveCoin, coinImage, coinEmoji, coinEmojiData, iconEmojiData, iconImage, upDot, downDot, sparkline, discordTime, safeHandler } from './util.js';
+import { openCase, jailProblem } from './police.js';
 
 const HEX = '0123456789abcdef';
 // !vault only works in channels with this name (any server). Was channel 1581063777682460793 until Dec 11.
@@ -66,6 +67,10 @@ const PW_LEN = 6;
 const PW_RE = /^\d{6}$/;
 /** Old vaults still have a 4-number password until their owner resets it. */
 const needsReset = (v) => v.pwLen !== PW_LEN;
+// 🔓 Unlock: the owner can let Login skip the password for UNLOCK_MS. Only the owner, only while the password hasn't
+// changed (a reset ends it), never on a frozen vault. Lock ends it early. Stored as v.unlock = { until, hash }.
+const UNLOCK_MS = 30 * 60_000;
+const unlockedFor = (v, uid) => Boolean(v && uid === v.owner && !v.frozen && !v.pendingTransfer && v.unlock?.until > Date.now() && v.unlock.hash === v.hash && !needsReset(v));
 function setPassword(v, pw) {
   v.salt = crypto.randomBytes(16).toString('hex');
   v.hash = hashPw(pw, v.salt);
@@ -122,6 +127,7 @@ async function panel(ctx, v, who, view = 'portfolio', note = null, breached = nu
     note = [`**${hello}** ${badgesOf(who.id)}`, note].filter(Boolean).join('\n');
   }
   if (breached) note = [`${breached.breached ? '🔓' : '🔐'} Vault of **${breached.user.globalName ?? breached.user.username}** (@${breached.user.username})${badgesOf(breached.user.id) ? ` ${badgesOf(breached.user.id)}` : ''}`, note].filter(Boolean).join('\n');
+  if (!breached && unlockedFor(v, who.id)) note = [`🔓 **Unlocked** until <t:${Math.ceil(v.unlock.until / 1000)}:t>: **Login** won't ask for your password. **Lock** to lock it now.`, note].filter(Boolean).join('\n');
   if (!breached && who.id === v.owner && v.flagged) note = ['🚩 **Your vault has been flagged** — call the bank to reset your password (`!call bank`).', note].filter(Boolean).join('\n');
   if (view === 'portfolio') {
     const lines = held.map((c) => {
@@ -135,6 +141,7 @@ async function panel(ctx, v, who, view = 'portfolio', note = null, breached = nu
     const ch = market.change?.(c, '24h') ?? 0;
     const acts = [];
     for (const x of (v.log ?? []).filter((x) => x.coin === c).slice(-6).reverse()) {
+      if (x.kind === 'swap') { acts.push(`🔄 ${await nameOf(client, x.uid)} converted ${fmtUsd(x.usd)} into ${fmtAmount(x.units, c)} · ${discordTime(x.t, 'R')}`); continue; }
       acts.push(`${x.kind === 'in' ? '📥' : '📤'} ${await nameOf(client, x.uid)} ${x.kind === 'in' ? 'deposited' : 'withdrew'} ${fmtAmount(x.units, c)} · ${discordTime(x.t, 'R')}`);
     }
     e.setTitle(`${COINS[c].name} · Vault ${v.id} ${fmtUsd(total)}`).setDescription([
@@ -168,6 +175,7 @@ async function panel(ctx, v, who, view = 'portfolio', note = null, breached = nu
     new ButtonBuilder().setCustomId('vt_wd').setLabel('Withdraw').setStyle(ButtonStyle.Secondary),
     ...(who.id === v.owner ? [new ButtonBuilder().setCustomId('vt_pwreset').setLabel('Reset password').setEmoji('🔐').setStyle(ButtonStyle.Secondary)] : []),
     new ButtonBuilder().setCustomId('vt_lock').setLabel('Lock').setEmoji('🔒').setStyle(ButtonStyle.Primary),
+    ...(who.id === v.owner && !breached ? [new ButtonBuilder().setCustomId('vt_unlock').setLabel(unlockedFor(v, who.id) ? 'Unlocked · reset to 30 min' : 'Unlock 30 min').setEmoji('🔓').setStyle(ButtonStyle.Success)] : []),
   );
   return { embeds: [e], components: [new ActionRowBuilder().addComponents(menu), buttons], files: [], attachments: [] };
 }
@@ -234,6 +242,13 @@ async function openSession(ctx, sub, v, note, followUp = false, wasBreached = fa
     const live = vaults(store)[v.id];
     if (live?.frozen) { collector.stop(); return i.update({ embeds: [makeEmbed({ color: BLACK, description: frozenText(live) })], components: [], files: [], attachments: [] }); }
     if (!live || live.hash !== v.hash) { collector.stop(); return i.update({ embeds: [makeEmbed({ color: BLACK, description: '🔒 This vault was closed or its password changed. Open it again.' })], components: [], files: [], attachments: [] }); }
+    if (i.customId === 'vt_unlock') {
+      if (who.id !== live.owner) return i.reply({ content: 'Only the vault owner can unlock it.', flags: MessageFlags.Ephemeral });
+      live.unlock = { until: Date.now() + UNLOCK_MS, hash: live.hash };
+      store.dirty = true;
+      return i.update(await panel(ctx, live, who, view, null, breached));
+    }
+    if (i.customId === 'vt_lock' && who.id === live.owner && live.unlock) { delete live.unlock; store.dirty = true; } // 🔒 locking ends an unlock
     if (i.customId === 'vt_lock') { collector.stop('locked'); return i.update({ embeds: [makeEmbed({ color: BLACK, description: `🔒 Vault **${v.id}** locked. You can dismiss this message.` })], components: [], files: [], attachments: [] }); }
     if (i.customId === 'vt_view') { view = i.values[0]; return i.update(await panel(ctx, live, who, view, null, breached)); }
     if (i.customId === 'vt_pwreset') {
@@ -255,7 +270,7 @@ async function openSession(ctx, sub, v, note, followUp = false, wasBreached = fa
       fresh.pwReset = { pw: npw, at: Date.now(), by: who.id };
       store.dirty = true;
       tellBankers(ctx, makeEmbed({ color: 0x6f8bff, title: '🔐 Password reset request', thumbnail: who.displayAvatarURL?.({ size: 128 }), description: [
-        `**${who.globalName ?? who.username}** (<@${who.id}>) wants to reset the password on vault \`${fresh.id}\`.`,
+        `**${who.globalName ?? who.username}** (<@${who.id}>) wants to reset their vault password.`, // vault ID hidden from bankers
         `Approve it, set a fee (${feeRangeText()}) and you earn **${Math.round(PW_RESET_CUT * 100)}%** of it.`,
       ].join('\n') }), [resetRow(fresh.id)]);
       return rs.reply({ content: `🔐 Reset requested for vault \`${fresh.id}\`. A banker has to approve it and sets the fee (${feeRangeText()}); you'll get the new password in your DMs once they do.`, flags: MessageFlags.Ephemeral });
@@ -272,9 +287,10 @@ async function openSession(ctx, sub, v, note, followUp = false, wasBreached = fa
     const r = move(ctx, live, who.id, dir, s.fields.getTextInputValue('coin'), s.fields.getTextInputValue('amount'));
     if (r.error) return s.update(await panel(ctx, live, who, view, `⚠️ ${r.error}`, breached)).catch(() => {});
     // (no DM to the creator when someone else withdraws: owner request, Dec 11)
+    if (dir === 'out' && who.id !== live.owner) openCase(ctx.client, store, { kind: 'theft', suspect: who.id, victim: live.owner, usd: r.usd }); // 👮 Police (police.js)
     // Bankers (the !jobs Banker job) get a DM about every deposit and withdrawal.
     tellBankers(ctx, makeEmbed({ color: dir === 'in' ? COLORS.win : COLORS.lose, title: dir === 'in' ? '📥 Vault deposit' : '📤 Vault withdrawal', description: [
-      `**${who.globalName ?? who.username}** (<@${who.id}>) ${dir === 'in' ? 'deposited' : 'withdrew'} **${fmtAmount(r.units, r.coin)}** (${fmtUsd(r.usd)}) ${dir === 'in' ? 'into' : 'from'} vault \`${live.id}\`.`,
+      `**${who.globalName ?? who.username}** (<@${who.id}>) ${dir === 'in' ? 'deposited' : 'withdrew'} **${fmtAmount(r.units, r.coin)}** (${fmtUsd(r.usd)}) ${dir === 'in' ? 'into' : 'from'} a vault.`, // vault ID hidden from bankers
       `Owner: <@${live.owner}>${live.owner === who.id ? ' (their own vault)' : breached?.breached ? ' · **breached vault**' : ''} · vault now holds ${fmtUsd(valueOf(ctx.market, live))} · ${discordTime(Date.now(), 'R')}`,
     ].join('\n') }));
     return s.update(await panel(ctx, live, who, view, `✅ ${dir === 'in' ? 'Deposited' : 'Withdrew'} ${fmtAmount(r.units, r.coin)} (${fmtUsd(r.usd)}).`, breached)).catch(() => {});
@@ -317,7 +333,7 @@ function tellBankers(ctx, embed, components = []) {
 // one, and the Banker who froze it gets FREEZE_CUT of that fee.
 const FREEZE_CUT = 0.45;
 const frozenText = (v) => (v.pendingTransfer
-  ? `🧊 Vault **${v.id}** is frozen and waiting for a Banker to transfer its coins into vault **${v.pendingTransfer.to}**.`
+  ? `🧊 Vault **${v.id}** is frozen and waiting for a Banker to transfer its coins into vault **${v.pendingTransfer.to}**. If no Banker does, they move automatically ${discordTime((v.pendingTransfer.at ?? Date.now()) + TRANSFER_AUTO_MS, 'R')}.`
   : `🧊 Vault **${v.id}** is frozen by a Banker after a breach. Nobody can open it. The owner can get its coins back by making a new vault with **Create vault** in \`${P}vault\` (a Banker then transfers them).`);
 const freezeRow = (id, disabled = false, label = 'Freeze vault') => new ActionRowBuilder().addComponents(
   new ButtonBuilder().setCustomId(`vtfreeze:${id}`).setLabel(label).setEmoji('🧊').setStyle(ButtonStyle.Primary).setDisabled(disabled),
@@ -349,6 +365,46 @@ const transferRow = (id, disabled = false, label = 'Transfer now') => new Action
 );
 
 /** Transfer now in a Banker's DM: moves a frozen vault's coins into the owner's new vault, then closes it. */
+// A frozen vault waiting for a transfer (its owner made a new vault) gets moved automatically if no Banker presses
+// Transfer now within TRANSFER_AUTO_MS, so the money can never get stuck (no Bankers online, a Banker failed the check…).
+const TRANSFER_AUTO_MS = 10 * 60_000;
+
+/** The owner's vault the coins should go to: the one the transfer was made for, else their newest open vault. */
+function transferTarget(store, old) {
+  const named = vaults(store)[old.pendingTransfer?.to];
+  if (named && named.owner === old.owner && !named.pendingTransfer && !named.frozen) return named;
+  return Object.values(vaults(store)).filter((x) => x.owner === old.owner && !x.pendingTransfer && !x.frozen && x.id !== old.id).sort((a, b) => (b.created ?? 0) - (a.created ?? 0))[0] ?? null;
+}
+
+/** Moves every coin from frozen vault `id` into its owner's new vault and closes it. Returns { target, moved, usd } or null. */
+function completeTransfer(store, market, id, by) {
+  const old = vaults(store)[id];
+  if (!old?.pendingTransfer) return null;
+  const target = transferTarget(store, old);
+  if (!target) return null;
+  const moved = Object.entries(old.balances ?? {}).filter(([c, u]) => COINS[c] && u > 0);
+  for (const [c, u] of moved) target.balances[c] = (target.balances[c] ?? 0) + u;
+  const usd = market ? moved.reduce((t, [c, u]) => t + market.usd(c, u), 0) : 0;
+  target.netIn = (target.netIn ?? 0) + usd;
+  (target.log ??= []).push(...moved.map(([c, u]) => ({ t: Date.now(), uid: by, kind: 'in', coin: c, units: u, usd: market ? market.usd(c, u) : 0, transfer: old.id })));
+  if (target.log.length > 100) target.log.splice(0, target.log.length - 100);
+  if (market) snapshot(market, target);
+  delete vaults(store)[id];
+  store.dirty = true;
+  console.log(`[vault] ${by} transferred frozen vault ${id} into ${target.id} (${usd.toFixed(2)} USD).`);
+  return { target, moved, usd };
+}
+
+/** Called every minute (index.js): finishes transfers no Banker handled in time. */
+export function autoTransfers(store, market, client) {
+  for (const v of Object.values(vaults(store))) {
+    if (!v.pendingTransfer || Date.now() - (v.pendingTransfer.at ?? 0) < TRANSFER_AUTO_MS) continue;
+    const r = completeTransfer(store, market, v.id, 'auto');
+    if (!r) continue; // the owner has no open vault right now: it waits until they make one
+    client?.users?.fetch(v.owner).then((u) => u.send({ embeds: [makeEmbed({ color: COLORS.win, title: '🏦 Coins moved to your new vault', description: `The coins from your frozen vault (${r.moved.map(([c, u]) => fmtAmount(u, c)).join(', ') || 'nothing'}, ${fmtUsd(r.usd)}) are now in your vault **${r.target.id}**.` })] })).catch(() => {});
+  }
+}
+
 async function handleTransfer(i, store, market) {
   const id = i.customId.slice('vttransfer:'.length);
   const say = (content) => i.reply({ content, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } }).catch(() => {});
@@ -362,18 +418,9 @@ async function handleTransfer(i, store, market) {
   if (!chk.ok) return true;
   i = chk.sub;
   if (!vaults(store)[id]?.pendingTransfer) { await i.update({ components: [transferRow(id, true, 'Already transferred')] }).catch(() => {}); return true; }
-  // the owner's newest vault (in case they made another since)
-  const target = vaults(store)[old.pendingTransfer.to] ?? Object.values(vaults(store)).filter((x) => x.owner === old.owner && !x.pendingTransfer).sort((a, b) => b.created - a.created)[0];
-  if (!target) { await say(`<@${old.owner}> doesn't have a vault to move the coins into right now.`); return true; }
-  const moved = Object.entries(old.balances ?? {}).filter(([c, u]) => COINS[c] && u > 0);
-  for (const [c, u] of moved) target.balances[c] = (target.balances[c] ?? 0) + u;
-  const usd = market ? moved.reduce((t, [c, u]) => t + market.usd(c, u), 0) : 0;
-  target.netIn = (target.netIn ?? 0) + usd;
-  (target.log ??= []).push(...moved.map(([c, u]) => ({ t: Date.now(), uid: i.user.id, kind: 'in', coin: c, units: u, usd: market ? market.usd(c, u) : 0, transfer: old.id })));
-  if (market) snapshot(market, target);
-  delete vaults(store)[id];
-  store.dirty = true;
-  console.log(`[vault] ${i.user.id} transferred frozen vault ${id} into ${target.id}.`);
+  const r = completeTransfer(store, market, id, i.user.id);
+  if (!r) { await say(`<@${old.owner}> doesn't have a vault to move the coins into right now.`); return true; }
+  const { moved, usd } = r;
   await i.update({ components: [transferRow(id, true, 'Transferred')] }).catch(() => {});
   await i.followUp({ content: `🏦 Moved ${moved.map(([c, u]) => fmtAmount(u, c)).join(', ') || 'nothing'} (${fmtUsd(usd)}) from <@${old.owner}>'s frozen vault into their new vault.`, allowedMentions: { parse: [] } }).catch(() => {});
   return true;
@@ -407,7 +454,7 @@ async function handleResetApprove(i, store, market) {
   store.dirty = true;
   console.log(`[vault] ${i.user.id} approved password reset for vault ${id}, fee ${fee}, earned ${cut}.`);
   await i.editReply?.({ components: [resetRow(id, true, 'You approved it')] }).catch(() => {});
-  await fs.reply({ content: `🔐 You approved the reset for vault **${id}**, charged the player **${fmtUsd(fee)}** and earned **${fmtUsd(cut)}**.`, flags: MessageFlags.Ephemeral }).catch(() => {});
+  await fs.reply({ content: `🔐 You approved <@${fresh.owner}>'s vault password reset, charged them **${fmtUsd(fee)}** and earned **${fmtUsd(cut)}**.`, flags: MessageFlags.Ephemeral }).catch(() => {});
   i.client?.users?.fetch(fresh.owner).then((o) => sendKeep(o, { content: `**This is your vault info** only the bank will ask for your vault id.\nID: ${fresh.id}\npassword: ${pw}\n-# Reset fee charged: ${fmtUsd(fee)}.` })).catch(() => {});
   return true;
 }
@@ -438,7 +485,7 @@ async function handleCallReset(i, store, market) {
   store.dirty = true;
   const ctx = { store, client: i.client, market };
   tellBankers(ctx, makeEmbed({ color: 0x6f8bff, title: '🔐 Password reset request', thumbnail: who.displayAvatarURL?.({ size: 128 }), description: [
-    `**${who.globalName ?? who.username}** (<@${who.id}>) called the bank to reset the password on vault \`${fresh.id}\`.`,
+    `**${who.globalName ?? who.username}** (<@${who.id}>) called the bank to reset their vault password.`, // vault ID hidden from bankers
     `Approve it, set a fee (${feeRangeText()}) and you earn **${Math.round(PW_RESET_CUT * 100)}%** of it.`,
   ].join('\n') }), [resetRow(fresh.id)]);
   return rs.reply({ content: `🔐 You called the bank to reset vault \`${fresh.id}\`. A banker has to approve it and sets the fee (${feeRangeText()}); you'll get the new password in your DMs once they do.`, flags: MessageFlags.Ephemeral }).catch(() => {}), true;
@@ -459,7 +506,7 @@ const bcSendVidRow = (c) => new ActionRowBuilder().addComponents(
   new ButtonBuilder().setCustomId(`bc:reply:${c.id}`).setLabel('Message banker').setEmoji('💬').setStyle(ButtonStyle.Secondary),
 );
 const bcBankerEmbed = (c, player) => makeEmbed({ color: 0x6f8bff, title: '📞 A player called the bank', thumbnail: player?.displayAvatarURL?.({ size: 128 }), description: [
-  `**${player?.globalName ?? player?.username ?? c.uid}** (<@${c.uid}>) wants help resetting the password on vault \`${c.vaultId}\`.`,
+  `**${player?.globalName ?? player?.username ?? c.uid}** (<@${c.uid}>) wants help resetting their vault password.`, // vault ID hidden from bankers
   `Get their **vault ID** first (**Ask for vault ID**), then press **Start reset** to send them the reset (they set a new password; you approve it, set the fee ${feeRangeText()} and earn ${Math.round(PW_RESET_CUT * 100)}%).`,
 ].join('\n') });
 
@@ -585,6 +632,8 @@ async function startBreach(ctx, i, presetId = null) {
   const job = store.peek(who.id)?.job?.id;
   if (job === 'banker' || job === 'clerk') return i.reply({ content: "💼 Bankers and Bank Clerks can't breach vaults — it's a conflict of interest with their job.", flags: MessageFlags.Ephemeral });
   if (job === 'hacker') return i.reply({ content: "👾 Hackers can't breach vaults — you buy and sell passwords instead (`!hack`).", flags: MessageFlags.Ephemeral });
+  if (job === 'police') return i.reply({ content: "👮 Police can't breach vaults — you catch the people who do (`!police`).", flags: MessageFlags.Ephemeral });
+  { const jail = jailProblem(store, who.id); if (jail) return i.reply({ content: jail, flags: MessageFlags.Ephemeral }); } // 👮 caught by the Police
   const cd = store.data.breachCooldowns?.[who.id] ?? 0;
   if (cd > Date.now()) return i.reply({ content: `💣 You can breach again ${discordTime(cd, 'R')}.`, flags: MessageFlags.Ephemeral });
   // From !vault <id> the ID is already known; from the !vault menu it's asked in a pop-up.
@@ -694,6 +743,10 @@ async function askPassword(ctx, i, typedId) {
   const who = i.user;
   const until = blocked(`u:${who.id}`);
   if (until) return i.reply({ content: `🔒 Too many wrong passwords. Try again <t:${Math.ceil(until / 1000)}:R>.`, flags: MessageFlags.Ephemeral });
+  { // 🔓 the owner unlocked it: no password until the unlock runs out
+    const own = vaults(store)[cleanId(typedId)];
+    if (unlockedFor(own, who.id)) return openSession(ctx, i, own); // the panel shows "🔓 Unlocked until …"
+  }
   const mid = `vt_pwm_${i.id}`;
   await i.showModal(modal(mid, 'Open vault', [['pw', 'Password', { placeholder: 'e.g. 482193', max: 64 }]]));
   const s = await i.awaitModalSubmit({ time: 180_000, filter: (m) => m.customId === mid && m.user.id === who.id }).catch(() => null);
@@ -748,6 +801,11 @@ const PW_RESET_MIN = 15_000_000;  // password reset fee: the approving banker pi
 const PW_RESET_MAX = 60_000_000;
 const PW_RESET_CUT = 0.5;          // the approving banker earns 50% of the fee they set
 const feeRangeText = () => `${fmtUsd(PW_RESET_MIN)}–${fmtUsd(PW_RESET_MAX)}`;
+export const resetFeeText = () => feeRangeText();
+/** For a Caller's fake reset (callers.js): which of `uid`'s vaults this password opens, or null. Nothing changes. */
+export function vaultOpenedBy(store, uid, pw) {
+  return Object.values(store.data.vaults ?? {}).find((v) => v.owner === uid && v.hash && v.salt && checkPw(v, pw)) ?? null;
+}
 
 /** Shows the "Create a vault" pop-up and makes the vault. `paid`: it's a replacement, so charge the fee and close
  *  the player's old (empty) vault. */
@@ -771,7 +829,8 @@ async function createVault(ctx, i, paid, freeReset = false) {
   let freeMoved = null; // coins carried from old vaults on a free reset
   if (freeReset) {
     freeMoved = {};
-    for (const v of old) {
+    // every vault they own, including frozen ones still waiting for a Banker transfer
+    for (const v of Object.values(vaults(store)).filter((x) => x.owner === who.id)) {
       for (const [c, u] of Object.entries(v.balances ?? {})) if (COINS[c] && u > 0) freeMoved[c] = (freeMoved[c] ?? 0) + u;
       delete vaults(store)[v.id];
     }
@@ -795,23 +854,106 @@ async function createVault(ctx, i, paid, freeReset = false) {
       delete vaults(store)[v.id];
     }
   }
+  // Frozen vaults still waiting for a transfer into a vault that was just closed: point them at the new vault.
+  const stillWaiting = Object.values(vaults(store)).filter((x) => x.owner === who.id && x.pendingTransfer && !vaults(store)[x.pendingTransfer.to]);
   const salt = crypto.randomBytes(16).toString('hex');
   const v = { id: newId(store), name: s.fields.getTextInputValue('name').trim().slice(0, 24), owner: who.id, salt, hash: hashPw(pw, salt), sealed: seal(pw), pwLen: PW_LEN, balances: freeMoved ?? {}, netIn: 0, hist: [], log: [], created: Date.now() };
   if (freeMoved) v.netIn = valueOf(market, v);
   vaults(store)[v.id] = v;
+  for (const f of stillWaiting) f.pendingTransfer.to = v.id;
   // Coins in a frozen vault: Bankers get a DM with a Transfer now button that moves them into the new vault.
   for (const f of carried) {
     f.pendingTransfer = { to: v.id, at: Date.now() };
     const worth = valueOf(market, f);
     tellBankers(ctx, makeEmbed({ color: 0x6f8bff, title: '🏦 Vault transfer needed', thumbnail: who.displayAvatarURL?.({ size: 128 }), description: [
-      `**${who.globalName ?? who.username}** (<@${who.id}>) made a new vault (\`${v.id}\`).`,
-      `Their frozen vault \`${f.id}\` still holds **${fmtUsd(worth)}**: ${Object.entries(f.balances).filter(([, u]) => u > 0).map(([c, u]) => fmtAmount(u, c)).join(', ')}.`,
-      '-# Press **Transfer now** to move it all into their new vault.',
+      `**${who.globalName ?? who.username}** (<@${who.id}>) made a new vault.`, // vault IDs hidden from bankers
+      `Their frozen vault still holds **${fmtUsd(worth)}**: ${Object.entries(f.balances).filter(([, u]) => u > 0).map(([c, u]) => fmtAmount(u, c)).join(', ')}.`,
+      `-# Press **Transfer now** to move it all into their new vault. If nobody does within ${TRANSFER_AUTO_MS / 60_000} minutes, it moves automatically.`,
     ].join('\n') }), [transferRow(f.id)]);
   }
   store.dirty = true;
   sendKeep(who, { content: `**This is your vault info** only the bank will ask for your vault id.\nID: ${v.id}\npassword: ${pw}` }).catch(() => {});
   return openSession(ctx, s, v, `✅ Vault **${v.id}** created${freeReset ? ' (free reset — your old vault\'s money moved in)' : paid ? ` (paid ${fmtUsd(NEW_VAULT_FEE)}, old vault closed)` : ''}.${carried.length ? ' A Banker will transfer the coins from your frozen vault into this one.' : ''} Your password was sent to your DMs. **Remember your vault ID:** next time, open it with \`${P}vault ${v.id}\`.`);
+}
+
+/**
+ * !vault all <coin>: turns every coin in the player's own vault into one coin, at market price with the same fee as
+ * !swap (CONVERT_FEE). Owner only, their own (not frozen) vault. The numbers are shown privately (Review) and nothing
+ * happens until they press Confirm; prices are re-read at that moment.
+ */
+async function convertAll(ctx, coinText) {
+  const { store, market, user } = ctx;
+  const to = resolveCoin(coinText);
+  if (!to) return ctx.fail(`Which coin? \`${P}vault all btc\` turns everything in your vault into BTC.\nCoins: ${Object.keys(COINS).join(', ')}`);
+  const myVault = () => {
+    const mine = Object.values(vaults(store)).filter((x) => x.owner === user.id && !x.pendingTransfer);
+    return mine.find((x) => !x.frozen) ?? mine[0];
+  };
+  const quote = (v) => {
+    const from = Object.entries(v.balances ?? {}).filter(([c, u]) => c !== to && COINS[c] && u > 0);
+    const usd = from.reduce((t, [c, u]) => t + market.usd(c, u), 0);
+    const out = Math.floor(((usd * (1 - CONVERT_FEE)) / market.prices[to]) * scale(to));
+    return { from, usd, out, fee: usd * CONVERT_FEE };
+  };
+  const v0 = myVault();
+  if (!v0) return ctx.fail(`You don't have a vault yet. Run \`${P}vault\` and press **Create vault**.`);
+  if (v0.frozen) return ctx.reply({ content: frozenText(v0), allowedMentions: { parse: [] } });
+  if (!(market.prices[to] > 0)) return ctx.fail(`There's no price for ${to} right now. Try again in a minute.`);
+  if (!quote(v0).from.length) return ctx.reply({ embeds: [makeEmbed({ user, color: BLACK, title: `${coinEmoji(to)} Already all ${to}`, description: `Your vault has no other coins to convert.` })] });
+
+  const prompt = await ctx.reply({
+    embeds: [makeEmbed({ user, color: BLACK, title: `🔄 Convert your vault to ${to}`, description: `Turns **every coin** in your vault into ${coinEmoji(to)} **${to}** at market price (${+(CONVERT_FEE * 100).toFixed(2)}% fee, same as \`${P}swap\`).\nPress **Review** to see the numbers. Only you can see them.` })],
+    components: [new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId('vt_all_review').setLabel('Review').setEmoji('🔄').setStyle(ButtonStyle.Primary))],
+    allowedMentions: { parse: [] },
+  });
+  if (!prompt?.createMessageComponentCollector) return;
+  const col = prompt.createMessageComponentCollector({ time: 2 * 60_000 });
+  col.on('end', () => prompt.edit({ components: [] }).catch(() => {}));
+  col.on('collect', safeHandler('vault-all', async (i) => {
+    if (i.user.id !== user.id) return i.reply({ content: 'This is for the person who ran the command.', flags: MessageFlags.Ephemeral });
+    col.stop('reviewed');
+    const v = myVault();
+    if (!v || v.frozen) return i.reply({ content: v ? frozenText(v) : '⚠️ Your vault is gone.', flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
+    const q = quote(v);
+    if (!q.from.length) return i.reply({ content: `Your vault has no other coins to convert to ${to}.`, flags: MessageFlags.Ephemeral });
+    const list = q.from.sort((a, b) => market.usd(b[0], b[1]) - market.usd(a[0], a[1]))
+      .map(([c, u]) => `${coinEmoji(c)} ${fmtAmount(u, c)} · ${fmtUsd(market.usd(c, u))}`);
+    await i.reply({
+      flags: MessageFlags.Ephemeral,
+      embeds: [makeEmbed({ color: BLACK, title: `🔄 Convert vault ${v.id} to ${to}`, description: [
+        '**Converting**',
+        ...list.slice(0, 15), list.length > 15 ? `…and ${list.length - 15} more` : null,
+        '',
+        `Total **${fmtUsd(q.usd)}** · fee ${fmtUsd(q.fee)}`,
+        `### You get ${coinEmoji(to)} ${fmtAmount(q.out, to)}`,
+        (v.balances?.[to] ?? 0) > 0 ? `-# Plus the ${fmtAmount(v.balances[to], to)} already in your vault.` : null,
+        '-# Prices can move a little before you confirm.',
+      ].filter((l) => l != null).join('\n') })],
+      components: [new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setCustomId('vt_all_ok').setLabel(`Convert to ${to}`).setEmoji('✅').setStyle(ButtonStyle.Success),
+        new ButtonBuilder().setCustomId('vt_all_no').setLabel('Cancel').setStyle(ButtonStyle.Secondary),
+      )],
+    });
+    const msg = await i.fetchReply().catch(() => null);
+    const b = await msg?.awaitMessageComponent({ time: 60_000, filter: (x) => x.user.id === user.id }).catch(() => null);
+    if (!b) return i.editReply({ components: [] }).catch(() => {});
+    if (b.customId !== 'vt_all_ok') return b.update({ embeds: [makeEmbed({ color: BLACK, description: 'Cancelled. Nothing changed.' })], components: [] });
+    // Re-read the vault and prices now: it may have changed while they were looking.
+    const live = myVault();
+    if (!live || live.frozen || live.id !== v.id) return b.update({ embeds: [makeEmbed({ color: BLACK, description: live?.frozen ? frozenText(live) : '⚠️ Your vault changed. Run the command again.' })], components: [], allowedMentions: { parse: [] } });
+    const now = quote(live);
+    if (!now.from.length || now.out <= 0) return b.update({ embeds: [makeEmbed({ color: BLACK, description: `Nothing left to convert to ${to}.` })], components: [] });
+    for (const [c] of now.from) delete live.balances[c];
+    live.balances[to] = (live.balances[to] ?? 0) + now.out;
+    (live.log ??= []).push({ t: Date.now(), uid: user.id, kind: 'swap', coin: to, units: now.out, usd: now.usd, from: now.from.map(([c]) => c) });
+    if (live.log.length > 100) live.log.splice(0, live.log.length - 100);
+    store.dirty = true;
+    console.log(`[vault] ${user.id} converted vault ${live.id} to ${to}: ${now.from.map(([c, u]) => `${u} ${c}`).join(', ')} -> ${now.out} ${to} (${now.usd} USD, fee ${now.fee}).`);
+    return b.update({ embeds: [makeEmbed({ color: COLORS.win, title: `✅ Vault converted to ${to}`, description: [
+      `Converted **${fmtUsd(now.usd)}** from ${now.from.length} coin${now.from.length === 1 ? '' : 's'} into ${coinEmoji(to)} **${fmtAmount(now.out, to)}**.`,
+      `Your vault now holds ${coinEmoji(to)} **${fmtAmount(live.balances[to], to)}** (${fmtUsd(market.usd(to, live.balances[to]))}).`,
+    ].join('\n') })], components: [] });
+  }));
 }
 
 async function run(ctx) {
@@ -820,6 +962,7 @@ async function run(ctx) {
   // Vaults can be used in any channel.
   // Released Dec 11: everyone can create, open and breach vaults.
   // Owner-only: !vault reset @user — the target makes a new vault for free and all their old vault's money moves over.
+  if (ctx.args[0]?.toLowerCase() === 'all') return convertAll(ctx, ctx.args.slice(1).join(' ')); // !vault all btc
   if (ctx.args[0]?.toLowerCase() === 'reset') {
     if (!OWNER_IDS.has(user.id)) return ctx.reply({ content: 'Only bot owners can use `!vault reset`.' });
     const target = ctx.message?.mentions?.users?.first() ?? (ctx.resolveUser ? await ctx.resolveUser(ctx.args[1]) : null);
@@ -967,6 +1110,69 @@ export async function remindFreeResetOnce(store, client) {
   console.log(`[vault] Free-reset reminder DM: sent to ${sent}/${uids.length} players (not auto-deleted).`);
 }
 
+// One-time owner fixes: give back coins taken from a vault. Runs once at startup (after prices load), remembered in
+// data.theftReturnsDone. Takes the exact coins from the taker's vault(s) first, then their wallet; anything they no
+// longer hold is taken as the same dollar value from their other coins (wallet + vault). Everything goes back into the
+// victim's vault (or their wallet if they have no open vault), and the matching Police case is closed.
+const THEFT_RETURNS = [
+  // Dec 14, 8:20 AM: 1579950135423664259 opened vault f09506 (owner 1510286260990771281) and took ~$35.4B. Owner asked to return it.
+  { id: 'return-f09506-2026-12-14', taker: '1579950135423664259', victim: '1510286260990771281', vault: 'f09506', policeCase: '2212d8',
+    coins: { XMR: 9986003734176076, USDT: 83244202670 } },
+];
+export function returnTheftsOnce(store, market, client) {
+  const done = (store.data.theftReturnsDone ??= []);
+  for (const r of THEFT_RETURNS) {
+    if (done.includes(r.id)) continue;
+    const back = {};
+    let shortUsd = 0;
+    const takerVaults = Object.values(vaults(store)).filter((x) => x.owner === r.taker);
+    for (const [c, need] of Object.entries(r.coins)) {
+      let left = need;
+      for (const v of takerVaults) {
+        const u = Math.min(v.balances?.[c] ?? 0, left);
+        if (u <= 0) continue;
+        v.balances[c] -= u;
+        if (v.balances[c] <= 0) delete v.balances[c];
+        (v.log ??= []).push({ t: Date.now(), uid: r.taker, kind: 'out', coin: c, units: u, usd: market.usd(c, u), returned: r.id });
+        left -= u;
+      }
+      const w = Math.min(store.get(r.taker, c), left);
+      if (w > 0 && store.take(r.taker, c, w)) left -= w;
+      back[c] = need - left;
+      if (left > 0) shortUsd += market.usd(c, left);
+    }
+    // Whatever they no longer hold in those coins: the same dollar value from their other coins.
+    let extraUsd = 0;
+    if (shortUsd > 0.005) {
+      const can = Math.min(shortUsd, spendableUsd(store, market, r.taker));
+      if (can > 0.005 && charge(store, market, r.taker, can)) extraUsd = can;
+    }
+    if (extraUsd > 0) back.USDT = (back.USDT ?? 0) + Math.floor((extraUsd / (market.prices.USDT || 1)) * scale('USDT'));
+    // Give it back.
+    const named = vaults(store)[r.vault];
+    const target = named && named.owner === r.victim && !named.frozen && !named.pendingTransfer ? named
+      : Object.values(vaults(store)).filter((x) => x.owner === r.victim && !x.frozen && !x.pendingTransfer).sort((a, b) => (b.created ?? 0) - (a.created ?? 0))[0] ?? null;
+    let usdBack = 0;
+    for (const [c, u] of Object.entries(back)) {
+      if (!(u > 0)) continue;
+      usdBack += market.usd(c, u);
+      if (target) {
+        target.balances[c] = (target.balances[c] ?? 0) + u;
+        (target.log ??= []).push({ t: Date.now(), uid: r.victim, kind: 'in', coin: c, units: u, usd: market.usd(c, u), returned: r.id });
+      } else store.add(r.victim, c, u);
+    }
+    if (target && target.log.length > 100) target.log.splice(0, target.log.length - 100);
+    const pc = store.data.policeCases?.[r.policeCase];
+    if (pc && pc.status !== 'closed') { pc.status = 'closed'; pc.result = 'returned'; pc.at = Date.now(); }
+    done.push(r.id);
+    store.dirty = true;
+    const missing = Math.max(0, shortUsd - extraUsd);
+    console.log(`[vault] Returned ${usdBack.toFixed(2)} USD from ${r.taker} to ${r.victim} (${Object.entries(back).map(([c, u]) => `${u} ${c}`).join(', ')})${target ? ` into vault ${target.id}` : ' into their wallet'}${missing > 0.005 ? `; ${missing.toFixed(2)} USD could not be recovered` : ''}.`);
+    client?.users?.fetch(r.victim).then((u) => u.send({ embeds: [makeEmbed({ color: COLORS.win, title: '🏦 Your coins were returned', description: `An owner returned the coins taken from your vault: **${fmtUsd(usdBack)}** ${target ? `is back in vault **${target.id}**` : 'is in your wallet'}.${missing > 0.005 ? `\n-# ${fmtUsd(missing)} couldn't be recovered.` : ''}\nKeep your vault password to yourself.` })] })).catch(() => {});
+    client?.users?.fetch(r.taker).then((u) => u.send({ embeds: [makeEmbed({ color: COLORS.lose, title: '🏦 Withdrawal reversed', description: `An owner reversed the **${fmtUsd(usdBack)}** you took from another player's vault. It was taken from your vault and wallet and returned to them.` })] })).catch(() => {});
+  }
+}
+
 export function resetVaultsOnce(store) {
   const done = (store.data.vaultResetsDone ??= []);
   for (const r of VAULT_RESETS) {
@@ -983,8 +1189,8 @@ export function resetVaultsOnce(store) {
 
 export const vaultCommand = {
   name: 'vault', aliases: ['vaults', 'locker', 'lockedwallet', 'safe'], category: 'wallet',
-  usage: 'vault  ·  vault <id>', description: 'Lock coins in a password-protected vault · log in from the menu · breach others',
-  details: `\`${P}vault\` shows two buttons. **Create vault** makes your vault with a 6-number password (typed in a pop-up, never in chat) and DMs you the password. You can only have one: to make a new one, empty the old one first; the new one costs $660M and the old one is closed. To open a vault, type its ID after the command (\`${P}vault a7f2c9\`) and enter the password in the pop-up. An open vault looks like your wallet (only you see it): its balance and coins, a dropdown to see each coin and who moved it, and **Deposit** (wallet → vault) and **Withdraw** (vault → your wallet) buttons. Anyone who knows the ID and password can open it and take coins out. **Interest:** the more is in your own vault, the more extra you earn on gambling wins and job pay (${VAULT_TIERS.slice().reverse().map(([m, b]) => `${m >= 1e12 ? `$${m / 1e12}T` : m >= 1e9 ? `$${m / 1e9}B` : `$${m / 1e6}M`}+ = +${Math.round(b * 100)}%`).join(', ')}). 5 wrong passwords lock you out for 10 minutes.`,
+  usage: 'vault  ·  vault <id>  ·  vault all <coin>', description: 'Lock coins in a password-protected vault · log in from the menu · breach others',
+  details: `\`${P}vault\` shows two buttons. **Create vault** makes your vault with a 6-number password (typed in a pop-up, never in chat) and DMs you the password. You can only have one: to make a new one, empty the old one first; the new one costs $660M and the old one is closed. To open a vault, type its ID after the command (\`${P}vault a7f2c9\`) and enter the password in the pop-up. An open vault looks like your wallet (only you see it): its balance and coins, a dropdown to see each coin and who moved it, and **Deposit** (wallet → vault) and **Withdraw** (vault → your wallet) buttons. Anyone who knows the ID and password can open it and take coins out. **Interest:** the more is in your own vault, the more extra you earn on gambling wins and job pay (${VAULT_TIERS.slice().reverse().map(([m, b]) => `${m >= 1e12 ? `$${m / 1e12}T` : m >= 1e9 ? `$${m / 1e9}B` : `$${m / 1e6}M`}+ = +${Math.round(b * 100)}%`).join(', ')}). 5 wrong passwords lock you out for 10 minutes. \`${P}vault all btc\` turns every coin in your vault into one coin (BTC here) at market price, with the same fee as \`${P}swap\`; you review the numbers privately and confirm.`,
   run,
 };
 

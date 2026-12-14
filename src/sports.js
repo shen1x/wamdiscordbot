@@ -11,6 +11,7 @@ import {
   discordTime, safeHandler, downDot, iconEmojiData,
 } from './util.js';
 import { recordBet } from './history.js';
+import { topUpFromVault } from './usernames.js';
 
 const ESPN = 'https://site.api.espn.com/apis/site/v2/sports';
 export const LEAGUES = {
@@ -352,6 +353,7 @@ export const sportsCommand = {
         const have = ctx.store.get(ctx.user.id, coin);
         const stake = parseAmount(sub.fields.getTextInputValue('amount'), coin, have, ctx.market.prices[coin]);
         if (!stake) return sub.reply({ content: '⚠️ Enter an amount like `$10`, `0.5` or `all`.', flags: MessageFlags.Ephemeral });
+        if (stake > have) topUpFromVault(ctx.store, ctx.market, ctx.user.id, coin, stake - have); // the rest from their vault
         if (!ctx.store.take(ctx.user.id, coin, stake)) return sub.reply({ content: `⚠️ You only have ${fmtAmount(have, coin)}.`, flags: MessageFlags.Ephemeral });
 
         const bet = placeBet(ctx, fresh, fm, coin, stake, msg.channelId ?? msg.channel?.id);

@@ -14,6 +14,7 @@ import { PREFIX as P } from './config.js';
 import { COLORS, makeEmbed, fmtUsd, scale, discordTime } from './util.js';
 import { charge, walletUsd , spendableUsd } from './usernames.js';
 import { randomVaultPassword } from './vault.js';
+import { jailProblem } from './police.js';
 
 export const HACK = { buyCost: 750_000_000 }; // no buy cooldown
 const PURPLE = 0x7a1fa2;
@@ -134,6 +135,7 @@ export async function handleHackButton(i, store, market) {
 
   // ── hacker side
   if (!isHacker(store, who.id)) return answer(i, 'Only Hackers can do that.'), true;
+  { const jail = jailProblem(store, who.id); if (jail) return answer(i, jail), true; } // 👮 caught by the Police
 
   if (action === 'desk') { await i.update({ embeds: [deskEmbed(store, who.id)], components: deskRows(store, who.id) }).catch(() => answer(i, 'Open it again with `!hack`.')); return true; }
 
@@ -221,6 +223,7 @@ export const hackCommand = {
     const { store, user, message } = ctx;
     message?.delete?.().catch(() => {});
     if (!isHacker(store, user.id)) return user.send({ embeds: [makeEmbed({ color: PURPLE, title: '👾 Hackers only', description: `\`${P}hack\` is for the **Hacker** job. Apply for it with \`${P}jobs\`.` })] }).catch(() => {});
+    { const jail = jailProblem(store, user.id); if (jail) return user.send({ content: jail }).catch(() => {}); } // 👮 caught by the Police
     let dmErr = null;
     const sent = await user.send({ embeds: [deskEmbed(store, user.id)], components: deskRows(store, user.id) }).catch((e) => { dmErr = e; console.error(`[hack] couldn't DM ${user.id}:`, e?.code ?? '', e?.message ?? e); return null; });
     if (!sent) message?.channel?.send({ content: `<@${user.id}> I couldn't DM you. Reason: \`${dmErr?.code ?? '?'} ${dmErr?.message ?? dmErr ?? 'unknown'}\``, allowedMentions: { users: [user.id] } }).then((m) => setTimeout(() => m.delete().catch(() => {}), 15000)).catch(() => {});

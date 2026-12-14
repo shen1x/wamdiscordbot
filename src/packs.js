@@ -18,9 +18,10 @@ import { BOOSTERS, giveVcBoost, giveDailyBoost } from './boosts.js';
 
 const DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'assets', 'packs');
 const M = 1_000_000;
-export const PAYBACK = 0.65;    // average pull ≈ 65% of the pack price (every pack, coins scale to fit)
-const EXTRA_CAP = 0.45;         // tickets + cats may be at most this much of a pack's price on average (the rest is coins)
-const EXTRA_MULT = 1;           // every non-coin pull (boosters, tickets, cats, prizes) is this many times as likely (1 = normal)
+const OLD = { cap: 0.45, payback: 0.65 }; // the coin prizes are still worked out with these (owner: coin pulls stay the same)
+export const PAYBACK = 0.65;    // only used for the old coin sizes now; the real average is shown by the table
+const EXTRA_CAP = 0.9;          // (was 0.45) how much value the doubled extras may add up to; tickets + cats may be at most this much of a pack's price on average (the rest is coins)
+const EXTRA_MULT = 2;           // Dec 14: doubled (was 1). Every non-coin pull (boosters, tickets, cats, prizes) is this many times as likely (1 = normal)
 const OPEN_MS = { 1: 5_200, 5: 5_200, 10: 5_900 }; // how long the opening GIF plays before the reveal (5x/10x GIFs flip one by one)
 
 // Pull rarities (colour + label on the reveal card), lowest to highest.
@@ -76,41 +77,42 @@ export const PACKS = [
   { id: 'celestial', name: 'Celestial Pack', price: 250 * M, extras: [[6, 'boost', 5], [3, 'name', 4], [0.5, 'name', 3], [0.25, 'name', 2], [100 / 25000, 'prize', 'vcgod'], [100 / 2500, 'prize', 'nitro'], [100 / 1000, 'cat', 'legendary'], [100 / 500, 'cat', 'mythic'], [100 / 500, 'cat', 'mythicribit'], [100 / 500, 'cat', 'mythicdoll'], [100 / 777, 'cat', 'xmas']] },
 ];
 const extraValue = ([, kind, d]) => (kind === 'prize' || kind === 'boost' ? 0 : kind === 'name' ? newClaimPrice('x'.repeat(d)) : tierValue(d)); // odds are set with the Dec 10 name prices
+// Odds and coin prizes for one pack with these settings (the original Dec 11 maths, unchanged).
+function layout(p, mult, cap, payback) {
+  let extras = p.extras.map(([w, k, d]) => [w * mult, k, d]);
+  // Tickets and cats keep their real value, so in cheap packs they can't come out as often: if they'd be worth more
+  // than `cap` of the price on average, their odds are lowered to fit (prizes and boosters keep their exact odds).
+  const rawEv = extras.reduce((t, e) => t + (e[0] / 100) * extraValue(e), 0);
+  const fitTo = Math.min(1, (cap * p.price) / rawEv);
+  if (fitTo < 1) extras = extras.map(([w, k, d]) => [k === 'prize' || k === 'boost' ? w : +(w * fitTo).toFixed(3), k, d]);
+  const extraW = extras.reduce((t, e) => t + e[0], 0);
+  const extraEv = extras.reduce((t, e) => t + (e[0] / 100) * extraValue(e), 0);
+  let coins = COIN_LAYOUT.map(([w, share]) => [w, Math.round(share * p.price)]);
+  let jackpot = [JACKPOT[0], Math.round(JACKPOT[1] * p.price)];
+  // Scale every coin prize (jackpot too) so the whole pack averages `payback` of its price.
+  const left = 100 - extraW - jackpot[0];
+  const w = coins.reduce((t, c) => t + c[0], 0);
+  const coinEv = coins.reduce((t, [cw, usd]) => t + ((cw / w) * left / 100) * usd, 0) + (jackpot[0] / 100) * jackpot[1];
+  const fit = Math.max(0.01, (payback * p.price - extraEv) / coinEv);
+  coins = coins.map(([cw, usd]) => [cw, Math.round(usd * fit)]);
+  jackpot = [jackpot[0], Math.round(jackpot[1] * fit)];
+  return { extras, extraW, coins, jackpot, w };
+}
 for (const p of PACKS) {
   p.color = RARITY[p.id].color;
   p.gif = path.join(DIR, `${p.id}.gif`);
   p.png = path.join(DIR, `${p.id}.png`); // the sealed pack, shown after buying until it's opened
-  // Tickets and cats keep their real value, so in cheap packs they can't come out as often: if they'd be worth more
-  // than EXTRA_CAP of the price on average, their odds are lowered to fit (the odds shown in !packs are these).
-  p.extras = p.extras.map(([w, k, d]) => [w * EXTRA_MULT, k, d]);
-  const rawEv = p.extras.reduce((t, e) => t + (e[0] / 100) * extraValue(e), 0);
-  const fitTo = Math.min(1, (EXTRA_CAP * p.price) / rawEv);
-  if (fitTo < 1) p.extras = p.extras.map(([w, k, d]) => [k === 'prize' || k === 'boost' ? w : +(w * fitTo).toFixed(3), k, d]); // prizes and boosters keep their exact odds
-  // Scale the coin pulls so the whole pack averages PAYBACK of its price.
-  const extraW = p.extras.reduce((t, e) => t + e[0], 0);
-  const extraEv = p.extras.reduce((t, e) => t + (e[0] / 100) * extraValue(e), 0);
-  const coinW = COIN_PULLS.reduce((t, c) => t + c[0], 0);
-  const coinEvPerScale = COIN_PULLS.reduce((t, [w, m]) => t + ((w / coinW) * (100 - extraW) / 100) * m * p.price, 0);
-  p.coinScale = Math.max(0.05, (PAYBACK * p.price - extraEv) / coinEvPerScale);
-  p.coins = COIN_LAYOUT.map(([w, share]) => [w, Math.round(share * p.price)]);
-  p.jackpot = [JACKPOT[0], Math.round(JACKPOT[1] * p.price)];
-  if (p.coins) {
-    // set amounts: the jackpot keeps its exact chance, the other coin pulls share the rest in the given ratios
-    const left = 100 - extraW - (p.jackpot?.[0] ?? 0);
-    const w = p.coins.reduce((t, c) => t + c[0], 0);
-    // Scale every coin prize (jackpot too) so the whole pack averages PAYBACK of its price, whatever the cats,
-    // tickets and boosters are worth. The shape stays the same: small / medium / big / huge / jackpot.
-    const coinEv = p.coins.reduce((t, [cw, usd]) => t + ((cw / w) * left / 100) * usd, 0) + (p.jackpot ? (p.jackpot[0] / 100) * p.jackpot[1] : 0);
-    const fit = Math.max(0.01, (PAYBACK * p.price - extraEv) / coinEv);
-    p.coins = p.coins.map(([cw, usd]) => [cw, Math.round(usd * fit)]);
-    if (p.jackpot) p.jackpot = [p.jackpot[0], Math.round(p.jackpot[1] * fit)];
-    p.table = [...p.coins.map(([cw, usd]) => [(cw / w) * left, 'coins', usd]), ...(p.jackpot ? [[p.jackpot[0], 'coins', p.jackpot[1]]] : []), ...p.extras];
-    continue;
-  }
-  p.table = [
-    ...COIN_PULLS.map(([w, m]) => [(w / coinW) * (100 - extraW), 'coins', Math.round(m * p.coinScale * p.price)]),
-    ...p.extras,
-  ];
+  // Dec 14 (owner): non-coin pulls (boosters, tickets, cats, prizes) are EXTRA_MULT times as likely, but every coin
+  // prize stays exactly the size it was (the old 65% settings). The extra chance comes out of the coin pulls.
+  const old = layout(p, 1, OLD.cap, OLD.payback);
+  const now = layout(p, EXTRA_MULT, EXTRA_CAP, PAYBACK);
+  p.extras = now.extras;
+  p.coins = old.coins;
+  p.jackpot = old.jackpot;
+  const left = 100 - now.extraW - p.jackpot[0];
+  p.table = [...p.coins.map(([cw, usd]) => [(cw / old.w) * left, 'coins', usd]), [p.jackpot[0], 'coins', p.jackpot[1]], ...p.extras];
+  // What a pull is worth on average, as a share of the price (cats and tickets at full value), for the !packs text.
+  p.payback = p.table.reduce((t, e) => t + (e[0] / 100) * (e[1] === 'coins' ? e[2] : extraValue(e)), 0) / p.price;
 }
 export const packById = (id) => PACKS.find((p) => p.id === String(id ?? '').toLowerCase().replace(/pack$/, '').trim());
 
@@ -168,11 +170,11 @@ function nitroLocked(store, uid, pack) {
 // (any pack counts). Counted per player in store.data.packOpensAll; the count at each pull is in store.data.pullLocks.
 // Both are keyed by user ID, so !restore moves them to the new account with everything else.
 export const PULL_GAP = 100;
-const LOCK_KINDS = ['3l', '4l', 'cat', 'ribit', 'dog', 'doll'];
+const LOCK_KINDS = ['3l', '4l', 'cat', 'ribit', 'dog', 'doll', 'lubu'];
 // How many packs until each kind can be pulled again. Dec 11 owner request: cats, Ribits, Dolls and Calm Dogs are
 // once ever (like 2-letter tickets and Nitro); 3/4-letter tickets still unlock after 100 more packs.
-const GAP = { '3l': PULL_GAP, '4l': PULL_GAP, cat: Infinity, ribit: Infinity, dog: Infinity, doll: Infinity };
-export const LOCK_LABEL = { '3l': '3-letter ticket', '4l': '4-letter ticket', cat: 'Scared Cat', ribit: 'Ribit', dog: 'Calm Dog', doll: 'Doll' };
+const GAP = { '3l': PULL_GAP, '4l': PULL_GAP, cat: Infinity, ribit: Infinity, dog: Infinity, doll: Infinity, lubu: Infinity };
+export const LOCK_LABEL = { '3l': '3-letter ticket', '4l': '4-letter ticket', cat: 'Scared Cat', ribit: 'Ribit', dog: 'Calm Dog', doll: 'Doll', lubu: 'Lubu' };
 const opensAll = (store, uid) => store.data.packOpensAll?.[uid] ?? 0;
 /** The kinds this player can't pull right now. */
 export function lockedKinds(store, uid) {
@@ -201,7 +203,7 @@ function seedForeverLocks(store) {
 }
 const lockKind = (store, uid, k) => { ((store.data.pullLocks ??= {})[uid] ??= {})[k] = opensAll(store, uid); store.dirty = true; };
 // Which kinds a cat pull from this tier can give: mythic/xmas tiers are only one kind, regular tiers are all four.
-const tierKinds = (d) => (d === 'mythic' || d === 'xmas' ? ['cat'] : d === 'mythicribit' ? ['ribit'] : d === 'mythicdoll' ? ['doll'] : ['cat', 'ribit', 'dog', 'doll']);
+const tierKinds = (d) => (d === 'mythic' || d === 'xmas' ? ['cat'] : d === 'mythicribit' ? ['ribit'] : d === 'mythicdoll' ? ['doll'] : ['cat', 'ribit', 'dog', 'doll', 'lubu']);
 
 // Owner request (Dec 11): these players can't pull 2-letter username tickets from packs at all.
 const NO_2L = new Set(['1578522725285105740']);
@@ -297,7 +299,7 @@ function oddsLines(pack, store) {
 
 function shopEmbed(store, user, sel, note) {
   const desc = sel
-    ? [`### ${packIcon(sel.id)} ${sel.name} · ${fmtUsd(sel.price)}`, ...oddsLines(sel, store), '', `-# One pull per pack. On average a pack pays back about ${Math.round(PAYBACK * 100)}% of its price. Cats are brand new, never from the shop.`]
+    ? [`### ${packIcon(sel.id)} ${sel.name} · ${fmtUsd(sel.price)}`, ...oddsLines(sel, store), '', `-# One pull per pack. On average a pull is worth about ${Math.round(sel.payback * 100)}% of the price (cats and tickets at full value). Cats are brand new, never from the shop.`]
     : ['Pick a pack below to see what can come out of it.', `-# Paid from your biggest coins. \`${P}pack open <name>\` opens one straight away.`];
   if (sel) desc.push(`-# You can only pull **one** 2-letter ticket, Nitro, Scared Cat, Ribit, Doll and Calm Dog from packs. After a 3/4-letter ticket you can't pull that kind again until you've opened ${PULL_GAP} more packs.`);
   if (user) {
@@ -621,7 +623,7 @@ export const packsCommand = {
   name: 'packs', aliases: ['pack'], category: 'shop', held: 'packs', // owners only until !release packs
   usage: 'packs · pack open <common|rare|epic|legendary|mythic|celestial> [5|10|100]',
   description: 'Open packs for coins, usernames and Scared Cats',
-  details: `\`${P}packs\` shows the six packs: ${PACKS.map((p) => `**${p.name.replace(' Pack', '')}** ${fmtUsd(p.price)}`).join(' · ')}. Pick one to see its odds, then **Buy & Open**: the pack plays its animation and you see what you pulled.\nEach pack is **one pull**: coins, a **booster** (VC & chat rewards ×2–×5 for a few hours, or +25–55% on your next daily), a **username ticket** (a free claim of that length; shorter = rarer), or a brand-new **Scared Cat** (never one from the shop). Bigger packs have better odds, and the Legendary, Mythic and Celestial packs can pull a **Mythic** cat. On average a pack pays back about ${Math.round(PAYBACK * 100)}% of its price.\nOpen **1, 5, 10 or 100** at a time: they open together with one animation. Up to 10 lists every pull; 100× adds everything up and shows the 10 best. \`${P}pack open epic\` (or \`${P}pack open epic 100\`) skips the menu.`,
+  details: `\`${P}packs\` shows the six packs: ${PACKS.map((p) => `**${p.name.replace(' Pack', '')}** ${fmtUsd(p.price)}`).join(' · ')}. Pick one to see its odds, then **Buy & Open**: the pack plays its animation and you see what you pulled.\nEach pack is **one pull**: coins, a **booster** (VC & chat rewards ×2–×5 for a few hours, or +25–55% on your next daily), a **username ticket** (a free claim of that length; shorter = rarer), or a brand-new **Scared Cat** (never one from the shop). Bigger packs have better odds, and the Legendary, Mythic and Celestial packs can pull a **Mythic** cat. On average a pull is worth ${Math.round(Math.min(...PACKS.map((p) => p.payback)) * 100)}–${Math.round(Math.max(...PACKS.map((p) => p.payback)) * 100)}% of the pack price (cats and tickets at full value).\nOpen **1, 5, 10 or 100** at a time: they open together with one animation. Up to 10 lists every pull; 100× adds everything up and shows the 10 best. \`${P}pack open epic\` (or \`${P}pack open epic 100\`) skips the menu.`,
   async run(ctx) {
     const { store, market, user } = ctx;
     if (!isReleased(store, 'packs') && !OWNER_IDS.has(user.id)) return ctx.fail('Packs are coming soon!');

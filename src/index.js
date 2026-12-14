@@ -22,9 +22,10 @@ import { setDec10 } from './live.js';
 import { sendResetDMs, sendXmasDMs } from './notice.js';
 import { initVerified } from './verify.js';
 import { initStars } from './star.js';
+import { initSupporters } from './supporter.js';
 import { dropShortNames } from './dropnames.js';
 import { rollbackBalances } from './rollback.js';
-import { resetNamesOnce } from './usernames.js';
+import { resetNamesOnce, addTicket } from './usernames.js';
 import { tickVoice, VC, handleNotifyAsk } from './voice.js';
 import { countMessage } from './chat.js';
 import { handleGiftOpen } from './giftopen.js';
@@ -32,13 +33,14 @@ import { checkSeason, syncRanks, fixSeasonOnce } from './ranked.js';
 import { loadBans, isBanned, BANNED_TEXT } from './bans.js';
 import { restock } from './cats.js';
 import { handleJobButton, payJobs } from './jobs.js';
-import { resetVaultsOnce, freeResetAllOnce, remindFreeResetOnce, handleVaultButton } from './vault.js';
+import { resetVaultsOnce, freeResetAllOnce, remindFreeResetOnce, handleVaultButton, autoTransfers, returnTheftsOnce } from './vault.js';
 import { reopenVcGodOnce } from './packs.js';
 import { enforceWalletCap } from './walletcap.js';
 import { handleRatClearButton } from './rat.js';
 import { handleLoanButton, loanTick } from './loans.js';
 import { handleCallButton } from './callers.js';
 import { handleHackButton } from './hacker.js';
+import { handlePoliceButton } from './police.js';
 import { onGuildGone } from './rewardpause.js';
 // DM auto-deletion is disabled; clearAllBotDMs is still used by the manual !cleardms command (in commands.js).
 
@@ -63,6 +65,7 @@ startHeartbeat(store);
 setDec10(!!store.data.released?.dec10); // the Dec 10 update is held until !release all
 initVerified(store);
 initStars(store);       // star badges after starred players' names
+initSupporters(store);  // Early Supporter badges after their names
 dropShortNames(store);  // one-time: every 2-letter username goes back to unclaimed (src/dropnames.js)     // verified badges after verified players' names
 resetVaultsOnce(store); // one-time: close a player's vaults (coins go back to their wallet) so they can make a new one
 reopenVcGodOnce(store); // one-time: let VC God be pulled one more time
@@ -204,6 +207,14 @@ client.once(Events.ClientReady, async (c) => {
   // One-time: flag every vault owner for a free reset (new vault, old money carried over), then DM them slowly
   // in the background (that DM is not auto-deleted).
   try { freeResetAllOnce(store); } catch (err) { console.error('[vault] free-reset-all error:', err); }
+  // One-time owner fix: give back coins taken from a vault (vault.js THEFT_RETURNS). Needs prices, so it runs here.
+  try { returnTheftsOnce(store, market, client); } catch (err) { console.error('[vault] theft return error:', err); }
+  // One-time owner gift (Dec 14): two 2-letter username tickets for 1539451674576551946.
+  if (!store.data.giftTickets2L) {
+    store.data.giftTickets2L = true;
+    addTicket(store, '1539451674576551946', 2); addTicket(store, '1539451674576551946', 2);
+    console.log('[usernames] Gave 1539451674576551946 two 2-letter tickets.');
+  }
   remindFreeResetOnce(store, client).catch((err) => console.error('[vault] free-reset reminder error:', err));
   // DM auto-deletion is OFF. The sweeper and the one-time purge are disabled; !cleardms stays for manual use.
 
@@ -289,8 +300,11 @@ client.on(Events.InteractionCreate, (i) => handleRatClearButton(i, store, market
 client.on(Events.InteractionCreate, (i) => handleCallButton(i, store, market).catch((err) => console.error('[callers] button error:', err)));
 client.on(Events.InteractionCreate, (i) => handleHackButton(i, store, market).catch((err) => console.error('[hacker] button error:', err))); // 👾 Hacker job (hacker.js) // 📞 Caller job (callers.js)
 client.on(Events.InteractionCreate, (i) => handleLoanButton(i, store, market).catch((err) => console.error('[loans] button error:', err)));
+client.on(Events.InteractionCreate, (i) => handlePoliceButton(i, store, market).catch((err) => console.error('[police] button error:', err))); // 👮 Police job (police.js)
 setInterval(() => { try { loanTick(store, market, client); } catch (err) { console.error('[loans] tick error:', err); } }, 60_000).unref();
 setInterval(() => { try { payJobs(store, market); } catch (err) { console.error('[jobs] pay error:', err); } }, 60_000).unref();
+// Frozen vaults waiting for a transfer: move them automatically if no Banker did within 10 minutes (vault.js).
+setInterval(() => { try { autoTransfers(store, market, client); } catch (err) { console.error('[vault] auto transfer error:', err); } }, 60_000).unref();
 // Chat rewards: every 750 messages pays $50k of a random coin (see chat.js).
 // Every real person's message in a server counts toward the CHAT stock (see stocks.js).
 client.on(Events.MessageCreate, (message) => { if (!message.author?.bot && message.guild) try { noteChat(store); } catch {} });

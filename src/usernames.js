@@ -229,6 +229,58 @@ export function charge(store, market, uid, usd) {
   return taken;
 }
 
+/**
+ * Bets from the vault: when a player bets more `coin` than their wallet holds, this moves the missing `units` of
+ * `coin` into their wallet from their vault(s), so the bet can go ahead. Same coin first; anything still missing is
+ * paid with the vault's other coins at market price (biggest holdings first), like charge() does.
+ * Returns the dollars taken from the vault, or 0 if the vault can't cover it (nothing is moved then).
+ */
+export function topUpFromVault(store, market, uid, coin, units) {
+  if (!(units > 0) || !COINS[coin]) return 0;
+  const needUsd = market.usd(coin, units);
+  if (!(needUsd > 0) || vaultSpendUsd(store, market, uid) < needUsd - 0.005) return 0;
+  let left = units;   // still missing, in units of `coin`
+  let usdTaken = 0;
+  const note = (v, c, u, usd) => {
+    v.netIn = Math.max(0, (v.netIn ?? 0) - usd);
+    (v.log ??= []).push({ t: Date.now(), uid, kind: 'out', coin: c, units: u, usd, bet: true });
+    if (v.log.length > 100) v.log.splice(0, v.log.length - 100);
+  };
+  const vaults = payableVaults(store, uid);
+  // 1) the same coin, straight across
+  for (const v of vaults) {
+    if (left <= 0) break;
+    const have = v.balances?.[coin] ?? 0;
+    const u = Math.min(have, left);
+    if (u <= 0) continue;
+    v.balances[coin] = have - u;
+    if (v.balances[coin] <= 0) delete v.balances[coin];
+    const usd = market.usd(coin, u);
+    note(v, coin, u, usd);
+    usdTaken += usd; left -= u;
+  }
+  // 2) whatever's still missing: its dollar value from the vault's other coins, at market price (like charge())
+  let leftUsd = left > 0 ? market.usd(coin, left) : 0;
+  for (const v of vaults) {
+    if (leftUsd <= 0.005) break;
+    const others = Object.entries(v.balances ?? {}).filter(([c, u]) => c !== coin && COINS[c] && u > 0)
+      .map(([c, u]) => ({ c, u, usd: market.usd(c, u) })).sort((a, b) => b.usd - a.usd);
+    for (const { c, u, usd: worth } of others) {
+      if (leftUsd <= 0.005) break;
+      const take = Math.min(u, Math.ceil((Math.min(worth, leftUsd) / market.prices[c]) * scale(c)));
+      if (take <= 0) continue;
+      v.balances[c] = u - take;
+      if (v.balances[c] <= 0) delete v.balances[c];
+      const usd = market.usd(c, take);
+      note(v, c, take, usd);
+      usdTaken += usd; leftUsd -= usd;
+    }
+  }
+  store.add(uid, coin, units); // the vault paid for all of it (checked above)
+  store.dirty = true;
+  return usdTaken;
+}
+
 /** Shows Confirm / Cancel to the command's author. Resolves the button interaction, or null. */
 async function confirm(ctx, embed, label) {
   const msg = await ctx.reply({

@@ -5,6 +5,7 @@ import { ActionRowBuilder, AttachmentBuilder, ButtonBuilder, ButtonStyle, Messag
 import { COINS } from './config.js';
 import { COLORS, makeEmbed, fmtUsd, coinAmount, coinAmountSigned, coinImage, random, randInt, sleep, safeHandler } from './util.js';
 import { needCoin, betArgs, takeBet, pendingEmbed, resultEmbed, finishGame, cap } from './gamekit.js';
+import { topUpFromVault } from './usernames.js';
 import { recordBet } from './history.js';
 import { looksLikeDuel, startRpsDuel } from './duel.js';
 import { renderCrash, renderCrashClip, chartsAvailable } from './crashchart.js';
@@ -509,6 +510,7 @@ const plinko = {
       if (dropping) return i.deferUpdate();
       const count = i.customId === 'plinko_drop_10' ? 10 : i.customId === 'plinko_drop_5' ? 5 : 1;
       const charge = drops > 0 ? count : count - 1; // bets still to take
+      if (charge > 0 && ctx.store.get(ctx.user.id, coin) < bet * charge) topUpFromVault(ctx.store, ctx.market, ctx.user.id, coin, bet * charge - ctx.store.get(ctx.user.id, coin)); // rest from the vault
       if (charge > 0 && ctx.store.get(ctx.user.id, coin) < bet * charge) {
         return i.reply({ content: `You can't afford ${count === 1 ? 'another' : count} ${coinAmount(bet, coin)} ${coin} drop${count === 1 ? '' : 's'}${count > 1 ? ` (${coinAmount(bet * count, coin)} ${coin} in all)` : ''}.`, flags: MessageFlags.Ephemeral });
       }

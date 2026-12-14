@@ -21,14 +21,13 @@ export const JOBS = [
   { id: 'caller', emoji: '📞', name: 'Caller', about: 'Criminal: pretend to be the bank in DMs (!call userid) and trick players into depositing coins into your wallet · no wage, you keep what you take' },
   { id: 'banker', emoji: '🏦', name: 'Banker', about: 'Vault DMs (breaches, deposits, withdrawals) · freeze breached vaults and earn 45% of the reset fee · ⚠️ leaking vault IDs = banned from the vault' },
   { id: 'host', emoji: '🎤', name: 'Event Host', about: 'Controls the lottery: draw, timer, round length, house bonus' },
-  { id: 'support', emoji: '💬', name: 'Support', about: 'Answer questions and help new players' },
-  { id: 'designer', emoji: '🎨', name: 'Designer', about: 'Make art for cats, Ribits, Dolls and more' },
+  { id: 'police', emoji: '👮', name: 'Police', about: 'Solve mysteries to catch Callers and vault thieves · read the clues, pick the criminal out of a lineup · catch them and they\'re fined and jailed, the victim is paid back, you earn a bounty (!police)' },
 ];
 const jobOf = (id) => JOBS.find((j) => j.id === id);
 
 // Hourly pay (in USDT), a random amount between min and max every full hour on the job. Missed hours (bot offline)
 // are paid when it's back, up to PAY_CATCHUP_HOURS.
-export const JOB_PAY = { clerk: { min: 55_000_000, max: 120_000_000 }, banker: { min: 60_000_000, max: 150_000_000 }, bouncer: { min: 70_000_000, max: 145_000_000 }, host: { min: 59_000_000, max: 119_000_000 }, designer: { min: 62_000_000, max: 127_000_000 }, support: { min: 35_000_000, max: 95_000_000 } }; // bouncer = Cybersecurity, host = Event Host
+export const JOB_PAY = { clerk: { min: 27_500_000, max: 60_000_000 }, banker: { min: 30_000_000, max: 75_000_000 }, bouncer: { min: 35_000_000, max: 72_500_000 }, host: { min: 29_500_000, max: 59_500_000 }, police: { min: 30_000_000, max: 100_000_000 } }; // halved Dec 14 (owner: jobs paid too much) · Support and Designer removed Dec 14 · bouncer = Cybersecurity, host = Event Host
 const PAY_CATCHUP_HOURS = 24;
 const HOUR = 3_600_000;
 /** Pays every player whose job has a wage for each full hour since they were last paid. Called every minute. */
@@ -241,6 +240,38 @@ function jobFromWords(words) {
 }
 
 // !fire @user: the hiring manager (or an owner) takes a player's job away. They get a DM.
+/** !jobcount (owners and the hiring manager): how many players have each job, who they are, and pending applications. */
+export const jobCountCommand = {
+  name: 'jobcount', aliases: ['jobstats', 'workers'], category: 'owner', ownerOnly: true,
+  usage: 'jobcount', description: 'Owners: how many players are in each job',
+  async run(ctx) {
+    const { store, user } = ctx;
+    if (user.id !== JOB_BOSS && !OWNER_IDS.has(user.id)) return;
+    const holders = {}; // job id -> [uid]
+    for (const [uid, u] of Object.entries(store.data.users ?? {})) if (u?.job?.id) (holders[u.job.id] ??= []).push(uid);
+    const waiting = {};  // job id -> pending applications
+    for (const a of Object.values(apps(store))) if (a.status === 'pending' && jobOf(a.job)) waiting[a.job] = (waiting[a.job] ?? 0) + 1;
+    const names = (ids) => {
+      const shown = ids.slice(0, 15).map((id) => `<@${id}>`).join(' ');
+      return ids.length > 15 ? `${shown} +${ids.length - 15} more` : shown;
+    };
+    const rows = JOBS.map((j) => ({ j, ids: holders[j.id] ?? [] })).sort((a, b) => b.ids.length - a.ids.length);
+    const lines = rows.map(({ j, ids }) => [
+      `${j.emoji} **${j.name}** · **${ids.length}**${waiting[j.id] ? ` · ${waiting[j.id]} applying` : ''}`,
+      ids.length ? `-# ${names(ids)}` : null,
+    ].filter(Boolean).join('\n'));
+    const removed = Object.entries(holders).filter(([id]) => !jobOf(id));
+    if (removed.length) lines.push(`🗑️ **Removed jobs** · ${removed.map(([id, ids]) => `${id}: ${ids.length}`).join(' · ')}`);
+    const total = Object.values(holders).reduce((n, ids) => n + ids.length, 0);
+    const pend = Object.values(waiting).reduce((n, x) => n + x, 0);
+    return ctx.reply({ embeds: [makeEmbed({ user, color: COLORS.info, title: '💼 Jobs', description: [
+      `**${total}** player${total === 1 ? '' : 's'} with a job${pend ? ` · **${pend}** application${pend === 1 ? '' : 's'} waiting` : ''}`,
+      '',
+      lines.join('\n'),
+    ].join('\n') })], allowedMentions: { parse: [] } });
+  },
+};
+
 export const fireCommand = {
   name: 'fire', aliases: ['unhire'], category: 'owner', ownerOnly: true,
   usage: 'fire <@user|userID> [job] [reason]', description: 'Hiring manager: fire a player from their job',

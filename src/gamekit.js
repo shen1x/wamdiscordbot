@@ -7,6 +7,7 @@ import {
 } from './util.js';
 import { recordBet } from './history.js';
 import { freeGame, noteSkipped } from './freeplay.js';
+import { topUpFromVault, vaultSpendUsd } from './usernames.js';
 
 export const COIN_LIST = Object.keys(COINS).map((s) => `\`${s.toLowerCase()}\``).join(' ');
 export const AMOUNT_HELP = 'Use coins like `0.01` or `250`, dollars like `$10`, `1k` or `2.5m`, or `half` / `all`.';
@@ -178,14 +179,24 @@ export async function takeBet(ctx, coin, text) {
   const balance = ctx.store.get(ctx.user.id, coin);
   const bet = parseAmount(text, coin, balance, ctx.market.prices[coin]);
   if (!bet) {
+    if (isAllWord(text) && balance <= 0 && vaultSpendUsd(ctx.store, ctx.market, ctx.user.id) > 0) {
+      await ctx.fail(`Your wallet has no **${coin}**, so \`${text}\` is nothing. Bet an amount instead (like \`$100m\`) and it comes out of your vault automatically.`);
+      return null;
+    }
     await ctx.fail(text ? `\`${text}\` isn't a valid amount (or it's too small). ${AMOUNT_HELP}` : `How much do you want to bet? ${AMOUNT_HELP}`);
     return null;
   }
   if (freeGame(ctx.user.id, ctx.command?.name)) { ctx.walletAllIn = false; noteSkipped(ctx, bet); return bet; } // free play: nothing is taken
   if (ctx.walletAllIn && isAllIn(text)) return takeWholeWallet(ctx, coin);
   if (isAllIn(text) && bet <= balance && !(await confirmAllIn(ctx, coin, bet))) return null;
+  // Not enough in the wallet: the rest comes from the player's vault automatically (topUpFromVault in usernames.js).
+  if (bet > balance && !isAllWord(text)) {
+    const fromVault = topUpFromVault(ctx.store, ctx.market, ctx.user.id, coin, bet - balance);
+    if (fromVault > 0) ctx.fromVault = (ctx.fromVault ?? 0) + fromVault;
+  }
   if (!ctx.store.take(ctx.user.id, coin, bet)) {
-    await ctx.fail(`You don't have enough **${coin}**.\nYou have \`${fmtAmount(balance, coin)}\` (≈ ${fmtUsd(ctx.market.usd(coin, balance))}) but tried to bet \`${fmtAmount(bet, coin)}\` (≈ ${fmtUsd(ctx.market.usd(coin, bet))}).`);
+    const inVault = vaultSpendUsd(ctx.store, ctx.market, ctx.user.id);
+    await ctx.fail(`You don't have enough **${coin}**.\nYou have \`${fmtAmount(balance, coin)}\` (≈ ${fmtUsd(ctx.market.usd(coin, balance))}) but tried to bet \`${fmtAmount(bet, coin)}\` (≈ ${fmtUsd(ctx.market.usd(coin, bet))}).${inVault > 0 ? `\nYour vault only has ${fmtUsd(inVault)}, not enough to cover the rest.` : ''}`);
     return null;
   }
   holdBet(ctx.store, ctx.user.id, coin, bet, ctx.command?.name, ctx.message?.channelId ?? ctx.message?.channel?.id); // crash protection
@@ -206,7 +217,8 @@ export function resultEmbed(ctx, { game, title, description, coin, bet, payout }
   recordBet(ctx, game, coin, bet, payout);
   const bonus = (ctx.vaultBonus ?? 0) - bonusBefore; // vault interest paid on this win (see vaultboost.js)
   const { head, line: outLine } = outcomeBlock({ coin, bet, payout, balance: ctx.store.get(ctx.user.id, coin), market: ctx.market, all: ctx.allIn?.settled });
-  const line = bonus > 0 ? `${outLine}\n-# 🏦 +${fmtUsd(bonus)} vault interest` : outLine;
+  let line = bonus > 0 ? `${outLine}\n-# 🏦 +${fmtUsd(bonus)} vault interest` : outLine;
+  if (ctx.fromVault > 0) line += `\n-# 🏦 ${fmtUsd(ctx.fromVault)} of this bet came from your vault`;
   return makeEmbed({
     user: ctx.user, title, color: COINS[coin].color, icon: game, thumbnail: coinImage(coin),
     description: `${head}\n${description}\n${line}`,

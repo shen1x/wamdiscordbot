@@ -1,5 +1,6 @@
 import { isDoll } from './dolls.js';
 import { isDog } from './dogs.js';
+import { isLubu } from './lubus.js';
 // Ribits: collectible frogs sold in !shop next to the Scared Cats, paid with play-money coins.
 // 54 designs ranked plainest → best looking, $95M (Camo Hop) to $750M (Void Ribit), with the same rarity tiers
 // as the cats. They work exactly like cats (shop, !cats, gift, trade, packs, !qs); only the name on them differs.
@@ -40,4 +41,4 @@ const SET = new Set([...RIBIT_MODELS, ...RIBIT_MODELS_2, ...OLD_RIBIT_MODELS, ..
 export const RIBIT_RENAME = Object.fromEntries(OLD_RIBIT_MODELS.map((m, j) => [m, RIBIT_MODELS[Math.round((j * (RIBIT_MODELS.length - 1)) / (OLD_RIBIT_MODELS.length - 1))]]));
 export const isRibit = (cat) => SET.has(cat?.model ?? cat);
 /** 'Ribit' for frogs, 'Doll' for dolls, 'Scared Cat' for everything else. */
-export const kindName = (cat) => (isRibit(cat) ? 'Ribit' : isDoll(cat) ? 'Doll' : isDog(cat) ? 'Calm Dog' : 'Scared Cat');
+export const kindName = (cat) => (isRibit(cat) ? 'Ribit' : isDoll(cat) ? 'Doll' : isDog(cat) ? 'Calm Dog' : isLubu(cat) ? 'Lubu' : 'Scared Cat');
