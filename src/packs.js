@@ -20,8 +20,8 @@ const DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'asset
 const M = 1_000_000;
 const OLD = { cap: 0.45, payback: 0.65 }; // the coin prizes are still worked out with these (owner: coin pulls stay the same)
 export const PAYBACK = 0.65;    // only used for the old coin sizes now; the real average is shown by the table
-const EXTRA_CAP = 0.9;          // (was 0.45) how much value the doubled extras may add up to; tickets + cats may be at most this much of a pack's price on average (the rest is coins)
-const EXTRA_MULT = 2;           // Dec 14: doubled (was 1). Every non-coin pull (boosters, tickets, cats, prizes) is this many times as likely (1 = normal)
+const EXTRA_CAP = 0.45;         // how much value the extras may add up to; tickets + cats may be at most this much of a pack's price on average (the rest is coins)
+const EXTRA_MULT = 1;           // Dec 17: reverted to normal (was briefly 2 on Dec 14). Every non-coin pull (boosters, tickets, cats, prizes) is this many times as likely (1 = normal)
 const OPEN_MS = { 1: 5_200, 5: 5_200, 10: 5_900 }; // how long the opening GIF plays before the reveal (5x/10x GIFs flip one by one)
 
 // Pull rarities (colour + label on the reveal card), lowest to highest.
@@ -45,18 +45,21 @@ const COIN_PULLS = [[38, 0.2], [30, 0.5], [16, 1], [8, 2.5], [0.5, 10]];
 // Special prizes handed out by hand: when one is pulled, PRIZE_DM_TO gets a DM saying who won what.
 export const PRIZE_DM_TO = '1539451674576551946';
 export const PRIZES = {
-  vcgod: { name: '1 month of VC God', short: 'VC God', once: true },   // once: only one can ever be pulled
-  vcboss: { name: '1 month of VC Boss', short: 'VC Boss', once: true },
+  vcgod: { name: '1 month of VC God', short: 'VC God', once: true },   // once: taken out of the pool for good once someone wins it
+  vcboss: { name: '1 month of VC Boss', short: 'VC Boss', once: true }, // once: taken out of the pool for good once someone wins it
   nitro: { name: 'Free Discord Nitro', short: 'Free Nitro' },
 };
 
 /** A one-time prize that someone already won (it can't be pulled again). Returns that win, or null. */
 export const prizeTaken = (store, id) => (PRIZES[id]?.once ? (store.data.packPrizes ?? []).find((x) => x.prize === id) ?? null : null);
 
-/** One-time: clear the recorded VC God win so it can be pulled one more time (then it locks again). */
+// Bump this by 1 each time you want to let VC God be pulled one more time. On the next restart it clears the
+// recorded VC God win so it can be won again, then locks once someone pulls it.
+const VCGOD_REOPENS = 1;
+/** One-time (per bump of VCGOD_REOPENS): clear the recorded VC God win so it can be pulled one more time. */
 export function reopenVcGodOnce(store) {
-  if (store.data.vcgodReopened) return;
-  store.data.vcgodReopened = true;
+  if ((store.data.vcgodReopens ?? 0) >= VCGOD_REOPENS) return;
+  store.data.vcgodReopens = VCGOD_REOPENS;
   const before = (store.data.packPrizes ?? []).length;
   store.data.packPrizes = (store.data.packPrizes ?? []).filter((x) => x.prize !== 'vcgod');
   store.dirty = true;
@@ -69,12 +72,12 @@ const COIN_LAYOUT = [[25.6, 2], [14.3, 4], [7.6, 8], [5.29, 15]]; // 2x, 4x, 8x 
 const JACKPOT = [100 / 220, 50]; // 1 in 220 for 50x the pack price
 
 export const PACKS = [
-  { id: 'common', name: 'Common Pack', price: 2 * M, extras: [[6, 'boost', 1], [5, 'name', 9], [2.5, 'cat', 'common']] },
-  { id: 'rare', name: 'Rare Pack', price: 5 * M, extras: [[6, 'boost', 2], [5, 'name', 8], [1.5, 'cat', 'common'], [1.5, 'cat', 'uncommon']] },
-  { id: 'epic', name: 'Epic Pack', price: 15 * M, extras: [[6, 'boost', 3], [4, 'name', 7], [2, 'name', 8], [1, 'name', 6], [0.3, 'name', 5], [2, 'cat', 'uncommon'], [2, 'cat', 'rare']] },
-  { id: 'legendary', name: 'Legendary Pack', price: 40 * M, extras: [[6, 'boost', 4], [4, 'name', 6], [1.5, 'name', 5], [0.5, 'name', 4], [2, 'cat', 'rare'], [2, 'cat', 'epic'], [0.5, 'cat', 'legendary'], [0.1, 'cat', 'mythic']] },
-  { id: 'mythic', name: 'Mythic Pack', price: 100 * M, extras: [[6, 'boost', 5], [3, 'name', 5], [1.5, 'name', 4], [0.25, 'name', 3], [0.05, 'name', 2], [100 / 10000, 'prize', 'vcboss'], [100 / 5000, 'prize', 'nitro'], [2, 'cat', 'epic'], [2, 'cat', 'legendary'], [1, 'cat', 'mythic'], [1, 'cat', 'mythicribit']] },
-  { id: 'celestial', name: 'Celestial Pack', price: 250 * M, extras: [[6, 'boost', 5], [3, 'name', 4], [0.5, 'name', 3], [0.25, 'name', 2], [100 / 25000, 'prize', 'vcgod'], [100 / 2500, 'prize', 'nitro'], [100 / 1000, 'cat', 'legendary'], [100 / 500, 'cat', 'mythic'], [100 / 500, 'cat', 'mythicribit'], [100 / 500, 'cat', 'mythicdoll'], [100 / 777, 'cat', 'xmas']] },
+  { id: 'common', name: 'Common Pack', price: 2, extras: [[6, 'boost', 1], [5, 'name', 9], [2.5, 'cat', 'common']] },
+  { id: 'rare', name: 'Rare Pack', price: 5, extras: [[6, 'boost', 2], [5, 'name', 8], [1.5, 'cat', 'common'], [1.5, 'cat', 'uncommon']] },
+  { id: 'epic', name: 'Epic Pack', price: 15, extras: [[6, 'boost', 3], [4, 'name', 7], [2, 'name', 8], [1, 'name', 6], [0.3, 'name', 5], [2, 'cat', 'uncommon'], [2, 'cat', 'rare']] },
+  { id: 'legendary', name: 'Legendary Pack', price: 40, extras: [[6, 'boost', 4], [4, 'name', 6], [1.5, 'name', 5], [0.5, 'name', 4], [2, 'cat', 'rare'], [2, 'cat', 'epic'], [0.5, 'cat', 'legendary'], [0.1, 'cat', 'mythic']] },
+  { id: 'mythic', name: 'Mythic Pack', price: 100, extras: [[6, 'boost', 5], [3, 'name', 5], [0.4, 'name', 4], [0.03, 'name', 3], [0.02, 'name', 2], [100 / 10000, 'prize', 'vcboss'], [0.01, 'prize', 'nitro'], [2, 'cat', 'epic'], [2, 'cat', 'legendary'], [1, 'cat', 'mythic'], [1, 'cat', 'mythicribit']] },
+  { id: 'celestial', name: 'Celestial Pack', price: 250, extras: [[6, 'boost', 5], [0.4, 'name', 4], [0.03, 'name', 3], [0.02, 'name', 2], [100 / 25000, 'prize', 'vcgod'], [0.01, 'prize', 'nitro'], [100 / 1000, 'cat', 'legendary'], [100 / 500, 'cat', 'mythic'], [100 / 500, 'cat', 'mythicribit'], [100 / 500, 'cat', 'mythicdoll'], [100 / 777, 'cat', 'xmas']] },
 ];
 const extraValue = ([, kind, d]) => (kind === 'prize' || kind === 'boost' ? 0 : kind === 'name' ? newClaimPrice('x'.repeat(d)) : tierValue(d)); // odds are set with the Dec 10 name prices
 // Odds and coin prizes for one pack with these settings (the original Dec 11 maths, unchanged).
@@ -208,6 +211,8 @@ const tierKinds = (d) => (d === 'mythic' || d === 'xmas' ? ['cat'] : d === 'myth
 // Owner request (Dec 11): these players can't pull 2-letter username tickets from packs at all.
 const NO_2L = new Set(['1578522725285105740']);
 const NO_PRIZES = new Set(['1548520077727371334']); // these players never pull Nitro, VC Boss or VC God
+// Nitro stays listed in the packs (shown in the odds) but nobody can actually pull it. Flip to true to make it winnable again.
+const NITRO_WINNABLE = false;
 
 // Owner requests (Dec 11): 384053772424445953's next pack pull, and 1105558999262310400's next two, is a 2-letter username ticket (once).
 const FORCED_PULLS = [
@@ -229,6 +234,7 @@ export function pull(store, market, uid, pack, preview = false) {
     && !(NO_2L.has(uid) && e[1] === 'name' && e[2] === 2) // owner request: these players never pull 2-letter tickets
     && !(NO_PRIZES.has(uid) && e[1] === 'prize') // owner request: these players never pull Nitro, VC Boss or VC God
     && !(lockedOutNitro && e[1] === 'prize' && e[2] === 'nitro') // same for Nitro
+    && !(!NITRO_WINNABLE && e[1] === 'prize' && e[2] === 'nitro') // Nitro is shown on packs but nobody can win it
     && !(e[1] === 'name' && (e[2] === 3 || e[2] === 4) && block.has(`${e[2]}l`)) // and for 3/4-letter tickets
     && !(e[1] === 'cat' && tierKinds(e[2]).every((k) => block.has(k)))); // and cats/Ribits/Dolls/Calm Dogs
   const total = table.reduce((t, e) => t + e[0], 0);

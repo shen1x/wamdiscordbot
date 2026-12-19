@@ -18,6 +18,7 @@ import { renderPlinko, renderPlinkoClip, renderPlinkoMany } from './plinkochart.
 import { renderBaccarat } from './bacchart.js';
 import { renderRps } from './rpschart.js';
 import { renderTower } from './towerchart.js';
+import { renderSlide, renderSlideClip } from './slidechart.js';
 import { holdBet, releaseBet } from './inplay.js'; // the slider Hi-Lo (replaced the old card game)
 import { assist } from './rig.js';
 
@@ -1233,4 +1234,69 @@ const pump = {
   },
 };
 
-export const originals = [limbo, crash, mines, plinko, hiloCommand, keno, tower, chicken, pump, wheel, baccarat, rps];
+// ───────────────────────────── Slide ─────────────────────────────
+// A reel of multiplier cards slides and lands on one; you win bet × that multiplier. No cash-out —
+// the spin is the whole game. Sub-1x faces give part of your bet back, with a long tail up to 250x.
+// House edge ~1%: the tail group is scaled so the whole table pays 0.99 per 1 bet on average.
+const SLIDE_LOW = [[0.10, 7], [0.20, 10], [0.30, 12], [0.45, 13], [0.60, 12], [0.80, 10]];
+const SLIDE_HIGH = [[1.00, 8], [1.30, 6], [1.70, 4.3], [2.30, 2.8], [3.20, 1.7], [4.70, 0.95],
+  [7.00, 0.5], [11, 0.26], [18, 0.12], [35, 0.045], [80, 0.015], [250, 0.004]];
+const SLIDE_SLOTS = (() => {
+  const EDGE = 0.99;
+  const sum = (a, f) => a.reduce((t, [m, w]) => t + f(m, w), 0);
+  const Lw = sum(SLIDE_LOW, (_, w) => w), Lm = sum(SLIDE_LOW, (m, w) => m * w);
+  const Hw = sum(SLIDE_HIGH, (_, w) => w), Hm = sum(SLIDE_HIGH, (m, w) => m * w);
+  const k = (EDGE * Lw - Lm) / (Hm - EDGE * Hw); // scale the >=1x group so the table averages 0.99
+  return [...SLIDE_LOW, ...SLIDE_HIGH.map(([m, w]) => [m, w * k])];
+})();
+const SLIDE_WSUM = SLIDE_SLOTS.reduce((a, [, w]) => a + w, 0);
+const rollSlide = () => { let r = random() * SLIDE_WSUM; for (const [m, w] of SLIDE_SLOTS) { r -= w; if (r <= 0) return m; } return SLIDE_SLOTS[SLIDE_SLOTS.length - 1][0]; };
+const slideWinSlots = SLIDE_SLOTS.filter(([m]) => m >= 1);
+
+const slide = {
+  name: 'slide', aliases: ['sl'], category: 'originals',
+  usage: 'slide <coin> <amount>', description: 'Spin the reel and land on a multiplier (up to 250x)',
+  details: 'The reel slides and stops on a random multiplier; you win bet × that multiplier. There is no cash-out — '
+    + 'where it lands is your result. Most spins land under 1x (you get part of your bet back), with a long tail up to **250x**. '
+    + '~1% house edge.',
+  async run(ctx) {
+    const g = await open(ctx);
+    if (!g) return;
+    let result = rollSlide();
+    // Rigged accounts land on a paying (>=1x) face ~90% of the time.
+    if (result < 1 && assist(ctx.user.id)) { let r = random() * slideWinSlots.reduce((a, [, w]) => a + w, 0); for (const [m, w] of slideWinSlots) { r -= w; if (r <= 0) { result = m; break; } } }
+    const payout = Math.floor(g.bet * result);
+    const recent = () => ctx.store.data.slideHistory ?? [];
+    const payoutUsd = usdOf(ctx, g.coin, payout);
+    const pic = (o) => { const png = renderSlide({ recent: recent(), ...o }); return png ? { files: [new AttachmentBuilder(png, { name: 'slide.png' })], attachments: [] } : {}; };
+    const withPng = (e, has) => (has ? e.setImage('attachment://slide.png') : e);
+    const pending = pendingEmbed(ctx, 'slide', '🎞️ Slide', 'Spinning the reel…', g.coin);
+
+    // Live "video": the reel scrolls and decelerates so the result lands under the needle, then holds.
+    const resultIndex = 20;
+    const strip = Array.from({ length: 26 }, () => rollSlide()); strip[resultIndex] = result;
+    const clip = renderSlideClip({ recent: recent(), strip, resultIndex, result, win: payout > g.bet, payoutUsd });
+    const sentAt = Date.now();
+    let msg;
+    if (clip) {
+      msg = await ctx.reply({ embeds: [pending.setImage('attachment://slide.gif')], files: [new AttachmentBuilder(clip.gif, { name: 'slide.gif' })] });
+      await sleep(Math.max(0, clip.ms - (Date.now() - sentAt) * 0.5) + 150);
+    } else {
+      const spin = pic({ reel: Array.from({ length: 7 }, () => rollSlide()), result, done: false });
+      msg = await ctx.reply({ embeds: [withPng(pending, spin.files)], ...spin });
+      await sleep(850);
+    }
+
+    if (payout) ctx.store.add(ctx.user.id, g.coin, payout);
+    const h = (ctx.store.data.slideHistory ??= []); h.unshift(result); h.length = Math.min(h.length, 20); // pills, newest first
+    const reel = Array.from({ length: 7 }, () => rollSlide()); reel[3] = result;
+    const final = pic({ reel, result, done: true, win: payout > g.bet, payoutUsd });
+    const embed = resultEmbed(ctx, {
+      game: 'slide', coin: g.coin, bet: g.bet, payout,
+      title: `🎞️ ${fmtX(result)}`, description: final.files ? 'Reel' : `Landed on ${fmtX(result)}`,
+    });
+    return msg.edit({ embeds: [withPng(embed, final.files)], ...final });
+  },
+};
+
+export const originals = [limbo, crash, mines, plinko, hiloCommand, keno, tower, chicken, pump, wheel, baccarat, rps, slide];

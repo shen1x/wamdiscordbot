@@ -13,7 +13,7 @@ import { COLORS, makeEmbed, fmtUsd, coinAmountSigned, coinImage, randInt, scale,
 import { rewardsPaused } from './rewardpause.js';
 
 export const CHAT = {
-  rewardUsd: 625_000,  // paid every `every` counted messages (x the streak); a full 9-reward streak pays $375M
+  rewardUsd: 0.625,  // paid every `every` counted messages (x the streak); a full 9-reward streak pays $375M
   every: 750,
   gapMs: 20_000,       // messages closer together than this don't count (stops spam)
   minLength: 4,

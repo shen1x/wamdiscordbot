@@ -5,7 +5,7 @@
 // You confirm first, then the bot posts a Telegram-style gift card pinging them and DMs them the same card.
 
 import { ActionRowBuilder, AttachmentBuilder, ButtonBuilder, ButtonStyle, MessageFlags } from 'discord.js';
-import { PREFIX as P } from './config.js';
+import { PREFIX as P, OWNER_IDS } from './config.js';
 import { COLORS, makeEmbed, fmtUsd, safeHandler, badgeFor } from './util.js';
 import { TIERS, SILENT_COST, SILENT_TIER, ANTIVIRUS, giftTier, giftSilent, giftAv, avProblem, ratsReleased } from './rat.js';
 import { USERNAMES, claimPrice, clean as cleanName, giftNameProblem, giftName, walletUsd, ownsName, giveOwnedNameProblem, giveOwnedName, nameValue , spendableUsd } from './usernames.js';
@@ -157,6 +157,28 @@ export const giftCommand = {
     const target = await ctx.resolveUser(userArg);
     if (!target) return ctx.fail("I couldn't find that user.");
     if (target.bot || target.id === user.id) return ctx.fail('Pick another (human) player to gift.');
+    // Owner-only: !gift @user <link> [label] — DM them a wrapped gift that reveals the link when opened.
+    const link = rest.find((a) => /^https?:\/\/\S+$/i.test(a));
+    if (link && OWNER_IDS.has(user.id)) {
+      const title = rest.filter((a) => a !== link).join(' ').trim();
+      const from = user.globalName ?? user.username;
+      const toName = target.globalName ?? target.username;
+      const gid = createGift(store, {
+        from: { id: user.id, name: from }, to: { id: target.id, name: toName },
+        kind: 'link', title: title || null, link,
+      });
+      const fromB = badgeFor(user.id);
+      const closed = closedGift(gid, 'd', "**You've been gifted a subscription!**", { link: true });
+      let sent = false;
+      for (let k = 0; k < 3 && !sent; k++) {
+        try { await target.send(closed); sent = true; } catch (e) { if (e?.code === 50007) break; await new Promise((r) => setTimeout(r, 1500)); }
+      }
+      return ctx.reply({
+        embeds: [makeEmbed({ user, color: sent ? COLORS.win : COLORS.lose, title: sent ? '🎁 Gift sent' : "Couldn't DM them",
+          description: sent ? `DM'd ${target} a gift${title ? ` (**${title}**)` : ''}. They'll get the link when they open it. 🔗` : `${target} has their DMs closed, so I couldn't send it.` })],
+        allowedMentions: { parse: [] },
+      });
+    }
     if (giftsOff(store, target.id)) return ctx.fail('This person is not accepting gifts.');
     // "!gift @user <name>" with a username you own works too.
     const owned0 = rest.length === 1 && ownsName(store, user.id, cleanName(rest[0]));

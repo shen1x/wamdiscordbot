@@ -96,6 +96,20 @@ function cancel(store, uid, name) {
   return { ok: true, refunded };
 }
 
+/** Owner tool: take every username off the market (auctions and sales). Refunds any held auction bids. Returns how many listings were cleared. */
+export function clearAllListings(store) {
+  const L = listings(store);
+  let n = 0;
+  for (const name of Object.keys(L)) {
+    const l = L[name];
+    if (l.type === 'auction' && l.top) giveCoins(store, l.top.bidder, l.top.paid); // return the top bidder's held coins
+    delete L[name];
+    n++;
+  }
+  if (n) store.dirty = true;
+  return n;
+}
+
 /** Tells the top bidder their bid came back because the seller took the auction down. */
 export async function tellRefunded(client, name, top) {
   if (!top) return;

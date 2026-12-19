@@ -13,6 +13,8 @@ import { renderCatGift } from './catchart.js';
 
 const CLOSED = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'assets', 'gift_closed.png');
 const closedPng = fs.existsSync(CLOSED) ? fs.readFileSync(CLOSED) : null;
+const NITRO = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'assets', 'gift_nitro.png');
+const nitroPng = fs.existsSync(NITRO) ? fs.readFileSync(NITRO) : null;
 const KEEP_MS = 30 * 24 * 60 * 60 * 1000;
 const short = (usd) => (usd >= 1e6 ? `$${+(usd / 1e6).toFixed(1)}M` : usd >= 1e3 ? `$${+(usd / 1e3).toFixed(1)}K` : `$${usd}`);
 
@@ -30,15 +32,23 @@ export function createGift(store, g) {
   return id;
 }
 
-/** The closed gift: picture + Open button. `where` is 'c' (channel post) or 'd' (DM). */
-export function closedGift(id, where, text) {
-  const e = makeEmbed({ color: 0x1b2330, description: text });
-  if (closedPng) e.setImage('attachment://gift_closed.png');
+/** The closed gift: picture + Open button. `where` is 'c' (channel post) or 'd' (DM).
+ *  opts.link uses the Nitro artwork and a blurple button (for owner link gifts). */
+export function closedGift(id, where, text, opts = {}) {
+  const link = opts.link && nitroPng;
+  const img = link ? nitroPng : closedPng;
+  const imgName = link ? 'gift_nitro.png' : 'gift_closed.png';
+  const e = makeEmbed({ color: link ? 0x5865f2 : 0x1b2330, description: text });
+  if (img) e.setImage(`attachment://${imgName}`);
   return {
     embeds: [e],
-    files: closedPng ? [new AttachmentBuilder(closedPng, { name: 'gift_closed.png' })] : [],
+    files: img ? [new AttachmentBuilder(img, { name: imgName })] : [],
     components: [new ActionRowBuilder().addComponents(
-      new ButtonBuilder().setCustomId(`giftopen:${id}:${where}`).setLabel('Open').setEmoji('🎁').setStyle(ButtonStyle.Success),
+      (() => {
+        const b = new ButtonBuilder().setCustomId(`giftopen:${id}:${where}`).setLabel('Open').setStyle(link ? ButtonStyle.Primary : ButtonStyle.Success);
+        if (!link) b.setEmoji('🎁');
+        return b;
+      })(),
     )],
   };
 }
@@ -46,6 +56,13 @@ export function closedGift(id, where, text) {
 /** What the gift looks like once opened. */
 function openedGift(g, where) {
   const forYou = where === 'd';
+  if (g.kind === 'link') {
+    const text = forYou
+      ? `${g.link}`
+      : `🎁 **${g.from.name}**${badgeFor(g.from.id)} sent <@${g.to.id}> a gift.`;
+    const e = makeEmbed({ color: 0x2b3a4a, description: text.trim() });
+    return { embeds: [e], files: [], attachments: [], components: [], allowedMentions: { parse: [] } };
+  }
   const png = g.kind === 'cat' && g.cat
     ? renderCatGift({ from: g.from.name, to: forYou ? null : g.to.name, cat: g.cat, tier: g.tier ?? 'common', value: short(g.cat.price) })
     : renderGift({ from: g.from.name, price: fmtUsd(g.cost), title: g.title, subtitle: g.subtitle });

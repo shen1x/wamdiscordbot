@@ -13,7 +13,7 @@ import { ActionRowBuilder, AttachmentBuilder, ButtonBuilder, ButtonStyle, Messag
 import { PREFIX as P, NO_BUY_IDS } from './config.js';
 import { COLORS, makeEmbed, fmtUsd, coinAmount, safeHandler } from './util.js';
 import { charge, walletUsd , spendableUsd } from './usernames.js';
-import { renderCatGrid, renderCatCard, renderCatGift, BACKDROP_LOOKS, SYMBOLS, hasCatImage, catSlug, setCatTiers, catNo, parseCatNo, XMAS_BASE, RIBIT_MYTHIC_BASE, DOLL_MYTHIC_BASE, LUBU_MYTHIC_BASE } from './catchart.js';
+import { renderCatGrid, renderCatCard, renderCatGift, BACKDROP_LOOKS, SYMBOLS, hasCatImage, catSlug, setCatTiers, catNo, parseCatNo, XMAS_BASE, RIBIT_MYTHIC_BASE, DOLL_MYTHIC_BASE, LUBU_MYTHIC_BASE, WATCH_MYTHIC_BASE } from './catchart.js';
 import { canvas as canvasReady } from './canvas.js';
 import { logActivity } from './activity.js';
 import { createGift, closedGift } from './giftopen.js';
@@ -21,6 +21,7 @@ import { dec10, onDec10 } from './live.js';
 import { DOLL_MODELS, DOLL_MIN, DOLL_MAX, MYTHIC_DOLLS, isDoll } from './dolls.js';
 import { DOG_MODELS, DOG_MIN, DOG_MAX, isDog } from './dogs.js';
 import { LUBU_MODELS, LUBU_MIN, LUBU_MAX, MYTHIC_LUBUS, isLubu } from './lubus.js';
+import { WATCH_MODELS, WATCH_MIN, WATCH_MAX, MYTHIC_WATCHES, isWatch } from './watches.js';
 import { RIBIT_MODELS, RIBIT_MODELS_2, MYTHIC_RIBITS, RIBIT_MIN, RIBIT_MAX, RIBIT_RENAME, isRibit, kindName } from './ribits.js';
 export { RIBIT_MODELS, isRibit, kindName };
 
@@ -37,6 +38,7 @@ export const CATS = {
   mythicRibitDropChance: 0.30, // chance a drop includes one Mythic Ribit (on top of the Mythic cat chance)
   mythicDollDropChance: 0.25,  // chance a drop includes one Mythic Doll (on top of the others)
   mythicLubuDropChance: 0.25,  // chance a drop includes one Mythic Lubu (on top of the others)
+  mythicWatchDropChance: 0.25, // chance a drop includes one Mythic Swiss Watch (on top of the others)
   xmasDropChance: 0.10,   // chance a drop includes one Xmas cat (on top of the Mythic chance)
 };
 
@@ -82,7 +84,7 @@ export const RANKED_MODELS_4 = [
   'Caldera', 'Meteor', 'Firestorm', 'Frostflame', 'Heartfire', 'Duality', 'Abyss', 'Twilight', 'Stardust', 'Atomic',
   'Ringworld', 'Solar System', 'Sunflare', 'Leviathan', 'Wyvern', 'Crown Jewel', 'Heavenly', 'Divine', 'Singularity', 'Northern Lights',
 ];
-const MIN_USD = 60_000_000, MAX_USD = 500_000_000;
+const MIN_USD = 60, MAX_USD = 500;
 // Mythic designs ranked from least to most cool. Each 2-hour drop has a 35% chance to include one of these;
 // the cooler ones are rarer among mythics and cost more ($1B → $5B).
 export const MYTHIC_MODELS = [
@@ -93,22 +95,25 @@ export const MYTHIC_MODELS = [
   'Nebula', 'Pharaoh', 'Golden Halo', 'Guardian', 'Hellwing', 'Astral', 'Archangel', 'Emperor', 'Phoenix', 'Event Horizon',
 ];
 export const MYTHIC_CHANCE = 0.10;
-const MYTHIC_MIN = 1_000_000_000, MYTHIC_MAX = 5_000_000_000;
-const mythicPrice = (i) => Math.round((MYTHIC_MIN * (MYTHIC_MAX / MYTHIC_MIN) ** (i / (MYTHIC_MODELS.length - 1))) / 10_000_000) * 10_000_000;
+const MYTHIC_MIN = 1000, MYTHIC_MAX = 5000;
+const mythicPrice = (i) => Math.round((MYTHIC_MIN * (MYTHIC_MAX / MYTHIC_MIN) ** (i / (MYTHIC_MODELS.length - 1))) / 10) * 10;
 // MYTHICS[name] = [weight among mythics, price]: weight falls from 3 (least cool) to 0.5 (coolest)
 const MYTHICS = Object.fromEntries(MYTHIC_MODELS.map((m, i) => [m, [3 - 2.5 * (i / (MYTHIC_MODELS.length - 1)), mythicPrice(i)]]));
 // Mythic Ribits join the same pool (same $1B → $5B curve and the same 3 → 0.5 weights, so they come up about as
 // often as a Mythic cat of the same rank).
-const ribitMythPrice = (i) => Math.round((MYTHIC_MIN * (MYTHIC_MAX / MYTHIC_MIN) ** (i / (MYTHIC_RIBITS.length - 1))) / 10_000_000) * 10_000_000;
+const ribitMythPrice = (i) => Math.round((MYTHIC_MIN * (MYTHIC_MAX / MYTHIC_MIN) ** (i / (MYTHIC_RIBITS.length - 1))) / 10) * 10;
 MYTHIC_RIBITS.forEach((m, i) => { MYTHICS[m] = [3 - 2.5 * (i / (MYTHIC_RIBITS.length - 1)), ribitMythPrice(i)]; });
 // Mythic Dolls: same $1B → $5B curve and 3 → 0.5 weights.
-const dollMythPrice = (i) => Math.round((MYTHIC_MIN * (MYTHIC_MAX / MYTHIC_MIN) ** (i / (MYTHIC_DOLLS.length - 1))) / 10_000_000) * 10_000_000;
+const dollMythPrice = (i) => Math.round((MYTHIC_MIN * (MYTHIC_MAX / MYTHIC_MIN) ** (i / (MYTHIC_DOLLS.length - 1))) / 10) * 10;
 MYTHIC_DOLLS.forEach((m, i) => { MYTHICS[m] = [3 - 2.5 * (i / (MYTHIC_DOLLS.length - 1)), dollMythPrice(i)]; });
 // Mythic Lubus (lubus.js): same $1B → $5B curve and 3 → 0.5 weights.
-const lubuMythPrice = (i) => Math.round((MYTHIC_MIN * (MYTHIC_MAX / MYTHIC_MIN) ** (i / (MYTHIC_LUBUS.length - 1))) / 10_000_000) * 10_000_000;
+const lubuMythPrice = (i) => Math.round((MYTHIC_MIN * (MYTHIC_MAX / MYTHIC_MIN) ** (i / (MYTHIC_LUBUS.length - 1))) / 10) * 10;
 MYTHIC_LUBUS.forEach((m, i) => { MYTHICS[m] = [3 - 2.5 * (i / (MYTHIC_LUBUS.length - 1)), lubuMythPrice(i)]; });
+// Mythic Swiss Watches (watches.js): same $1B → $5B curve and 3 → 0.5 weights.
+const watchMythPrice = (i) => Math.round((MYTHIC_MIN * (MYTHIC_MAX / MYTHIC_MIN) ** (i / (MYTHIC_WATCHES.length - 1))) / 10) * 10;
+MYTHIC_WATCHES.forEach((m, i) => { MYTHICS[m] = [3 - 2.5 * (i / (MYTHIC_WATCHES.length - 1)), watchMythPrice(i)]; });
 /** Every mythic design (cats, then Ribits). */
-const ALL_MYTHIC_MODELS = [...MYTHIC_MODELS, ...MYTHIC_RIBITS, ...MYTHIC_DOLLS, ...MYTHIC_LUBUS];
+const ALL_MYTHIC_MODELS = [...MYTHIC_MODELS, ...MYTHIC_RIBITS, ...MYTHIC_DOLLS, ...MYTHIC_LUBUS, ...MYTHIC_WATCHES];
 // The two mythic pools: Mythic cats (the shop's 35% Mythic spot, Legendary/Mythic/Celestial packs) and Mythic Ribits
 // (their own 30% shop spot, Mythic and Celestial packs only).
 const MYTHIC_CATS = Object.fromEntries(MYTHIC_MODELS.map((m) => [m, MYTHICS[m]]));
@@ -117,13 +122,15 @@ const MYTHIC_RIBIT_TABLE = Object.fromEntries(MYTHIC_RIBITS.map((m) => [m, MYTHI
 const MYTHIC_DOLL_TABLE = Object.fromEntries(MYTHIC_DOLLS.map((m) => [m, MYTHICS[m]]));
 // Mythic Lubus: their own 25% shop spot (shop only, not in packs).
 const MYTHIC_LUBU_TABLE = Object.fromEntries(MYTHIC_LUBUS.map((m) => [m, MYTHICS[m]]));
+// Mythic Swiss Watches: their own 25% shop spot (shop only, not in packs).
+const MYTHIC_WATCH_TABLE = Object.fromEntries(MYTHIC_WATCHES.map((m) => [m, MYTHICS[m]]));
 export const isMythic = (cat) => Boolean(MYTHICS[cat?.model ?? cat]);
 // Xmas cats (added Dec 2026): 10 one-of-one holiday designs with their own 'xmas' rarity, ranked least → most cool.
 // Like Mythics: each drop has a chance to include one that isn't sold yet, and once bought it never comes back.
 // Priced $1B → $2.5B; the cooler ones are rarer. They get the next free number and the green Xmas backdrop.
 export const XMAS_MODELS = ['Cookie', 'Candy Cane', 'Wreath', 'Present', 'Elf', 'Snowman', 'Red Nose', 'Xmas Tree', 'Jack Frost', 'Saint Nick'];
-const XMAS_MIN = 1_000_000_000, XMAS_MAX = 2_500_000_000;
-const xmasPrice = (i) => Math.round((XMAS_MIN * (XMAS_MAX / XMAS_MIN) ** (i / (XMAS_MODELS.length - 1))) / 10_000_000) * 10_000_000;
+const XMAS_MIN = 1000, XMAS_MAX = 2500;
+const xmasPrice = (i) => Math.round((XMAS_MIN * (XMAS_MAX / XMAS_MIN) ** (i / (XMAS_MODELS.length - 1))) / 10) * 10;
 const XMAS = Object.fromEntries(XMAS_MODELS.map((m, i) => [m, [3 - 2.5 * (i / (XMAS_MODELS.length - 1)), xmasPrice(i)]]));
 export const isXmas = (cat) => Boolean(XMAS[cat?.model ?? cat]);
 const XMAS_BACKDROP = 'Xmas';
@@ -132,41 +139,45 @@ export const xmasNumber = (m) => XMAS_BASE + XMAS_MODELS.length - XMAS_MODELS.in
 /** One-of-one designs that never get new editions (Mythics and Xmas cats). */
 const SPECIAL = (m) => Boolean(MYTHICS[m] || XMAS[m]);
 /** A mythic's fixed number: #1 is the coolest (last in MYTHIC_MODELS), #50 the least cool. */
-export const mythicNumber = (m) => (MYTHIC_LUBUS.includes(m) ? LUBU_MYTHIC_BASE + MYTHIC_LUBUS.length - MYTHIC_LUBUS.indexOf(m) : MYTHIC_DOLLS.includes(m) ? DOLL_MYTHIC_BASE + MYTHIC_DOLLS.length - MYTHIC_DOLLS.indexOf(m) : MYTHIC_RIBITS.includes(m) ? RIBIT_MYTHIC_BASE + MYTHIC_RIBITS.length - MYTHIC_RIBITS.indexOf(m) : MYTHIC_MODELS.length - MYTHIC_MODELS.indexOf(m));
+export const mythicNumber = (m) => (MYTHIC_WATCHES.includes(m) ? WATCH_MYTHIC_BASE + MYTHIC_WATCHES.length - MYTHIC_WATCHES.indexOf(m) : MYTHIC_LUBUS.includes(m) ? LUBU_MYTHIC_BASE + MYTHIC_LUBUS.length - MYTHIC_LUBUS.indexOf(m) : MYTHIC_DOLLS.includes(m) ? DOLL_MYTHIC_BASE + MYTHIC_DOLLS.length - MYTHIC_DOLLS.indexOf(m) : MYTHIC_RIBITS.includes(m) ? RIBIT_MYTHIC_BASE + MYTHIC_RIBITS.length - MYTHIC_RIBITS.indexOf(m) : MYTHIC_MODELS.length - MYTHIC_MODELS.indexOf(m));
 const FIRST_NUMBER = MYTHIC_MODELS.length + 1; // regular cats start at #51
 const MYTHIC_BACKDROP = 'Grey'; // every mythic cat has the grey backdrop
 const modelPrice = (i) => (i === 0 ? MIN_USD : i === RANKED_MODELS.length - 1 ? MAX_USD
-  : Math.round((MIN_USD * (MAX_USD / MIN_USD) ** (i / (RANKED_MODELS.length - 1))) / 1_000_000) * 1_000_000);
+  : Math.round((MIN_USD * (MAX_USD / MIN_USD) ** (i / (RANKED_MODELS.length - 1))) / 1) * 1);
 const tierFor = (i) => (i < 15 ? 'common' : i < 27 ? 'uncommon' : i < 38 ? 'rare' : i < 47 ? 'epic' : 'legendary');
 // Second set: its position (0 → 1) is mapped onto the first set's price curve and tier cut-offs.
 const pos2 = (j) => (j / (RANKED_MODELS_2.length - 1)) * (RANKED_MODELS.length - 1);
-const modelPrice2 = (j) => Math.round((MIN_USD * (MAX_USD / MIN_USD) ** (pos2(j) / (RANKED_MODELS.length - 1))) / 1_000_000) * 1_000_000;
+const modelPrice2 = (j) => Math.round((MIN_USD * (MAX_USD / MIN_USD) ** (pos2(j) / (RANKED_MODELS.length - 1))) / 1) * 1;
 const tierFor2 = (j) => tierFor(Math.round(pos2(j)));
 const pos3 = (j) => (j / (RANKED_MODELS_3.length - 1)) * (RANKED_MODELS.length - 1);
-const modelPrice3 = (j) => Math.round((MIN_USD * (MAX_USD / MIN_USD) ** (pos3(j) / (RANKED_MODELS.length - 1))) / 1_000_000) * 1_000_000;
+const modelPrice3 = (j) => Math.round((MIN_USD * (MAX_USD / MIN_USD) ** (pos3(j) / (RANKED_MODELS.length - 1))) / 1) * 1;
 const tierFor3 = (j) => tierFor(Math.round(pos3(j)));
 const pos4 = (j) => (j / (RANKED_MODELS_4.length - 1)) * (RANKED_MODELS.length - 1);
-const modelPrice4 = (j) => Math.round((MIN_USD * (MAX_USD / MIN_USD) ** (pos4(j) / (RANKED_MODELS.length - 1))) / 1_000_000) * 1_000_000;
+const modelPrice4 = (j) => Math.round((MIN_USD * (MAX_USD / MIN_USD) ** (pos4(j) / (RANKED_MODELS.length - 1))) / 1) * 1;
 const tierFor4 = (j) => tierFor(Math.round(pos4(j)));
 // Ribits (frogs, ribits.js): 54 designs on their own curve, $95M → $750M, with the same tier cut-offs.
 const posR = (j) => (j / (RIBIT_MODELS.length - 1)) * (RANKED_MODELS.length - 1);
-const ribitPrice = (j) => Math.round((RIBIT_MIN * (RIBIT_MAX / RIBIT_MIN) ** (j / (RIBIT_MODELS.length - 1))) / 1_000_000) * 1_000_000;
+const ribitPrice = (j) => Math.round((RIBIT_MIN * (RIBIT_MAX / RIBIT_MIN) ** (j / (RIBIT_MODELS.length - 1))) / 1) * 1;
 const tierForR = (j) => tierFor(Math.round(posR(j)));
 const posR2 = (j) => (j / (RIBIT_MODELS_2.length - 1)) * (RANKED_MODELS.length - 1);
-const ribitPrice2 = (j) => Math.round((RIBIT_MIN * (RIBIT_MAX / RIBIT_MIN) ** (j / (RIBIT_MODELS_2.length - 1))) / 1_000_000) * 1_000_000;
+const ribitPrice2 = (j) => Math.round((RIBIT_MIN * (RIBIT_MAX / RIBIT_MIN) ** (j / (RIBIT_MODELS_2.length - 1))) / 1) * 1;
 const tierForR2 = (j) => tierFor(Math.round(posR2(j)));
 // Dolls (dolls.js): 33 designs, $95M → $750M, same tier cut-offs.
 const posD = (j) => (j / (DOLL_MODELS.length - 1)) * (RANKED_MODELS.length - 1);
-const dollPrice = (j) => Math.round((DOLL_MIN * (DOLL_MAX / DOLL_MIN) ** (j / (DOLL_MODELS.length - 1))) / 1_000_000) * 1_000_000;
+const dollPrice = (j) => Math.round((DOLL_MIN * (DOLL_MAX / DOLL_MIN) ** (j / (DOLL_MODELS.length - 1))) / 1) * 1;
 const tierForD = (j) => tierFor(Math.round(posD(j)));
 // Calm Dogs (dogs.js): 46 designs, $95M → $750M, same tier cut-offs.
 const posG = (j) => (j / (DOG_MODELS.length - 1)) * (RANKED_MODELS.length - 1);
-const dogPrice = (j) => Math.round((DOG_MIN * (DOG_MAX / DOG_MIN) ** (j / (DOG_MODELS.length - 1))) / 1_000_000) * 1_000_000;
+const dogPrice = (j) => Math.round((DOG_MIN * (DOG_MAX / DOG_MIN) ** (j / (DOG_MODELS.length - 1))) / 1) * 1;
 const tierForG = (j) => tierFor(Math.round(posG(j)));
 // Lubus (lubus.js): 40 designs, $95M → $750M, same tier cut-offs.
 const posL = (j) => (j / (LUBU_MODELS.length - 1)) * (RANKED_MODELS.length - 1);
-const lubuPrice = (j) => Math.round((LUBU_MIN * (LUBU_MAX / LUBU_MIN) ** (j / (LUBU_MODELS.length - 1))) / 1_000_000) * 1_000_000;
+const lubuPrice = (j) => Math.round((LUBU_MIN * (LUBU_MAX / LUBU_MIN) ** (j / (LUBU_MODELS.length - 1))) / 1) * 1;
 const tierForL = (j) => tierFor(Math.round(posL(j)));
+// Swiss Watches (watches.js): 18 common designs, $95M → $750M, same tier cut-offs.
+const posW = (j) => (j / (WATCH_MODELS.length - 1)) * (RANKED_MODELS.length - 1);
+const watchPrice = (j) => Math.round((WATCH_MIN * (WATCH_MAX / WATCH_MIN) ** (j / (WATCH_MODELS.length - 1))) / 1) * 1;
+const tierForW = (j) => tierFor(Math.round(posW(j)));
 const TIER_WEIGHT = { common: 6, uncommon: 4, rare: 3, epic: 2, legendary: 0.8 };
 // MODELS[name] = [weight in the shop, price in USD]
 const MODELS = Object.fromEntries([
@@ -179,6 +190,7 @@ const MODELS = Object.fromEntries([
   ...DOLL_MODELS.map((m, j) => [m, [TIER_WEIGHT[tierForD(j)], dollPrice(j)]]),
   ...DOG_MODELS.map((m, j) => [m, [TIER_WEIGHT[tierForG(j)], dogPrice(j)]]),
   ...LUBU_MODELS.map((m, j) => [m, [TIER_WEIGHT[tierForL(j)], lubuPrice(j)]]),
+  ...WATCH_MODELS.map((m, j) => [m, [TIER_WEIGHT[tierForW(j)], watchPrice(j)]]),
 ]);
 // Designs taken out of the shop for good (owners keep theirs): the second set, drawn with a hump on the back.
 const RETIRED = new Set(RANKED_MODELS_2);
@@ -188,7 +200,12 @@ const SHOP_RIBITS = Object.fromEntries(Object.entries(SHOP_MODELS).filter(([m]) 
 const SHOP_DOLLS = Object.fromEntries(Object.entries(SHOP_MODELS).filter(([m]) => isDoll(m)));
 const SHOP_DOGS = Object.fromEntries(Object.entries(SHOP_MODELS).filter(([m]) => isDog(m)));
 const SHOP_LUBUS = Object.fromEntries(Object.entries(SHOP_MODELS).filter(([m]) => isLubu(m)));
-const SHOP_CATS = Object.fromEntries(Object.entries(SHOP_MODELS).filter(([m]) => !isRibit(m) && !isDoll(m) && !isDog(m) && !isLubu(m)));
+const SHOP_WATCHES = Object.fromEntries(Object.entries(SHOP_MODELS).filter(([m]) => isWatch(m)));
+const SHOP_CATS = Object.fromEntries(Object.entries(SHOP_MODELS).filter(([m]) => !isRibit(m) && !isDoll(m) && !isDog(m) && !isLubu(m) && !isWatch(m)));
+// Swiss Watches are held back (not live yet): keep all watch data so any existing watch still renders,
+// but don't drop or sell new ones. Flip WATCHES_LIVE to true to release them.
+const WATCHES_LIVE = true;
+const SHOP_NONWATCH = Object.fromEntries(Object.entries(SHOP_MODELS).filter(([m]) => !isWatch(m)));
 const MODEL_TIERS = {};
 RANKED_MODELS.forEach((m, i) => (MODEL_TIERS[tierFor(i)] ??= []).push(m));
 RANKED_MODELS_2.forEach((m, j) => (MODEL_TIERS[tierFor2(j)] ??= []).push(m));
@@ -199,7 +216,8 @@ RIBIT_MODELS_2.forEach((m, j) => (MODEL_TIERS[tierForR2(j)] ??= []).push(m));
 DOLL_MODELS.forEach((m, j) => (MODEL_TIERS[tierForD(j)] ??= []).push(m));
 DOG_MODELS.forEach((m, j) => (MODEL_TIERS[tierForG(j)] ??= []).push(m));
 LUBU_MODELS.forEach((m, j) => (MODEL_TIERS[tierForL(j)] ??= []).push(m));
-const TIER_OF = Object.fromEntries([...RANKED_MODELS.map((m, i) => [m, tierFor(i)]), ...RANKED_MODELS_2.map((m, j) => [m, tierFor2(j)]), ...RANKED_MODELS_3.map((m, j) => [m, tierFor3(j)]), ...RANKED_MODELS_4.map((m, j) => [m, tierFor4(j)]), ...RIBIT_MODELS.map((m, j) => [m, tierForR(j)]), ...RIBIT_MODELS_2.map((m, j) => [m, tierForR2(j)]), ...DOLL_MODELS.map((m, j) => [m, tierForD(j)]), ...DOG_MODELS.map((m, j) => [m, tierForG(j)]), ...LUBU_MODELS.map((m, j) => [m, tierForL(j)])]);
+WATCH_MODELS.forEach((m, j) => (MODEL_TIERS[tierForW(j)] ??= []).push(m));
+const TIER_OF = Object.fromEntries([...RANKED_MODELS.map((m, i) => [m, tierFor(i)]), ...RANKED_MODELS_2.map((m, j) => [m, tierFor2(j)]), ...RANKED_MODELS_3.map((m, j) => [m, tierFor3(j)]), ...RANKED_MODELS_4.map((m, j) => [m, tierFor4(j)]), ...RIBIT_MODELS.map((m, j) => [m, tierForR(j)]), ...RIBIT_MODELS_2.map((m, j) => [m, tierForR2(j)]), ...DOLL_MODELS.map((m, j) => [m, tierForD(j)]), ...DOG_MODELS.map((m, j) => [m, tierForG(j)]), ...LUBU_MODELS.map((m, j) => [m, tierForL(j)]), ...WATCH_MODELS.map((m, j) => [m, tierForW(j)])]);
 export const tierOfModel = (m) => (MYTHICS[m] ? 'mythic' : XMAS[m] ? 'xmas' : TIER_OF[m] ?? 'common');
 setCatTiers(tierOfModel); // the shop pictures show each cat's rarity badge and frame
 // Older cat designs → the new picture that replaces them.
@@ -224,7 +242,7 @@ const pick = (table) => {
 };
 // The price is set by the design alone ($60M plainest → $500M best looking).
 export const priceOf = (cat) => (MYTHICS[cat.model] ?? XMAS[cat.model] ?? MODELS[cat.model] ?? MODELS.Tabby)[1];
-export const short = (usd) => (usd >= 1e9 ? `$${+(usd / 1e9).toFixed(2)}B` : `$${+(usd / 1e6).toFixed(1)}M`);
+export const short = (usd) => (usd >= 1e9 ? `$${+(usd / 1e9).toFixed(2)}B` : usd >= 1e6 ? `$${+(usd / 1e6).toFixed(1)}M` : usd >= 1e3 ? `$${+(usd / 1e3).toFixed(1)}k` : `$${+(+usd).toFixed(2)}`);
 const num = (n) => `#${catNo(n)}`;
 const modelPct = (m) => (MYTHICS[m] ? pct(MYTHICS, m) * MYTHIC_CHANCE : XMAS[m] ? pct(XMAS, m) * MYTHIC_CHANCE : pct(MODELS, m) * (1 - MYTHIC_CHANCE));
 const rarityText = (cat) => `${cat.model} (${tierOfModel(cat.model)}) ${modelPct(cat.model) < 0.1 ? modelPct(cat.model).toFixed(2) : modelPct(cat.model).toFixed(1)}% · ${cat.backdrop} ${BACKDROPS[cat.backdrop] ? `${pct(BACKDROPS, cat.backdrop).toFixed(1)}%` : cat.backdrop === XMAS_BACKDROP ? '(xmas)' : '(mythic)'} · ${cat.symbol} ${pct(SYMBOL_W, cat.symbol).toFixed(1)}%${cat.extra ? ` · ${cat.extra} ${pct(EXTRAS, cat.extra).toFixed(1)}%` : ''}`;
@@ -474,22 +492,24 @@ function makeDrop(s, drop, skip = new Set(), count = CATS.perDrop) {
   if (Object.keys(mythDoll).length && Math.random() < CATS.mythicDollDropChance) cats.push(listingFor(s, pick(mythDoll), drop));
   const mythLubu = fresh(MYTHIC_LUBU_TABLE);
   if (Object.keys(mythLubu).length && (s.forceLubuMythic || Math.random() < CATS.mythicLubuDropChance)) { cats.push(listingFor(s, pick(mythLubu), drop)); delete s.forceLubuMythic; }
+  const mythWatch = fresh(MYTHIC_WATCH_TABLE);
+  if (WATCHES_LIVE && Object.keys(mythWatch).length && (s.forceWatchMythic || Math.random() < CATS.mythicWatchDropChance)) { cats.push(listingFor(s, pick(mythWatch), drop)); delete s.forceWatchMythic; }
   const xmas = dec10() ? fresh(XMAS) : {}; // Xmas cats come with the Dec 10 update
   if (Object.keys(xmas).length && (s.forceXmas || Math.random() < CATS.xmasDropChance)) { cats.push(listingFor(s, pick(xmas), drop)); delete s.forceXmas; }
   while (cats.length < count) {
     // Item shop: each spot is a random pick between a Scared Cat, a Ribit and a Doll (whichever still has designs left).
     // If that kind has sold out in this edition, it's listed from its next edition (new numbers, backdrops and
     // symbols), so the shop stays a mix even when one kind sells out first.
-    const KINDS = [SHOP_CATS, SHOP_RIBITS, SHOP_DOLLS, SHOP_DOGS, SHOP_LUBUS];
-    const kind = KINDS[Math.floor(Math.random() * KINDS.length)]; // a fifth each: cats, Ribits, Dolls, Calm Dogs, Lubus
+    const KINDS = [SHOP_CATS, SHOP_RIBITS, SHOP_DOLLS, SHOP_DOGS, SHOP_LUBUS, ...(WATCHES_LIVE ? [SHOP_WATCHES] : [])];
+    const kind = KINDS[Math.floor(Math.random() * KINDS.length)]; // a sixth each: cats, Ribits, Dolls, Calm Dogs, Lubus, Swiss Watches
     if (!Object.keys(fresh(kind)).length) {
       const ahead = aheadListing(s, kind, drop, [...cats], skip);
       if (ahead) { cats.push(ahead); continue; }
     }
     let left = fresh(kind);
     for (const other of KINDS) if (!Object.keys(left).length && other !== kind) left = fresh(other);
-    if (!Object.keys(left).length) left = fresh(SHOP_MODELS);
-    if (!Object.keys(left).length && nextEditionIfSoldOut(s)) left = fresh(SHOP_MODELS);
+    if (!Object.keys(left).length) left = fresh(WATCHES_LIVE ? SHOP_MODELS : SHOP_NONWATCH);
+    if (!Object.keys(left).length && nextEditionIfSoldOut(s)) left = fresh(WATCHES_LIVE ? SHOP_MODELS : SHOP_NONWATCH);
     if (!Object.keys(left).length) break;
     cats.push(listingFor(s, pick(left), drop));
   }
@@ -657,7 +677,7 @@ const packOrder = (tier) => { const order = ['mythic', 'legendary', 'epic', 'rar
 /** Packs: gives `uid` a brand-new cat of `tier` ('common' … 'legendary', 'mythic' or 'xmas'), never one that's in the shop.
  *  Falls back to the next tier down when a tier has nothing left. Returns the cat, or null if none are left. */
 /** 'cat', 'ribit', 'doll' or 'dog': which kind of collectible a design is (for the pack pull locks). */
-export const kindOf = (m) => (isRibit(m) ? 'ribit' : isDoll(m) ? 'doll' : isDog(m) ? 'dog' : isLubu(m) ? 'lubu' : 'cat');
+export const kindOf = (m) => (isRibit(m) ? 'ribit' : isDoll(m) ? 'doll' : isDog(m) ? 'dog' : isLubu(m) ? 'lubu' : isWatch(m) ? 'watch' : 'cat');
 /** Gives `uid` a brand-new cat from `tier`. `block` (a Set of kinds from kindOf) are kinds this player can't get right now. */
 export function packCat(store, uid, tier, block = null) {
   const s = state(store);
@@ -842,6 +862,8 @@ export const shopCommand = {
         if (c.customId === 'cat_no') return c.update({ content: 'Cancelled. Nothing was charged.', embeds: [], components: [], files: [], attachments: [] });
         const to = c.users?.first();
         if (!to || to.bot || to.id === user.id) return c.update({ content: '⚠️ Pick another (human) player. Nothing was charged.', embeds: [], components: [], files: [], attachments: [] });
+        // Respect the recipient's !gifts off setting (same check as !gift; inlined to avoid a circular import).
+        if (store.peek?.(to.id)?.giftsOff ?? store.data.users?.[to.id]?.giftsOff) return c.update({ content: "⚠️ That player isn't accepting gifts (`!gifts off`). Nothing was charged.", embeds: [], components: [], files: [], attachments: [] });
         const g = buyCat(store, market, user.id, number, to.id);
         if (g.error) return c.update({ content: `⚠️ ${g.error}`, embeds: [], components: [], files: [], attachments: [] });
         await c.update({ content: `🎁 You bought ${kindName(cat)} ${num(number)} for ${to}!`, embeds: [], components: [], files: [], attachments: [], allowedMentions: { parse: [] } });
@@ -920,11 +942,60 @@ async function dropFlow(ctx) {
   col.on('end', (_, why) => { if (why !== 'done') msg.edit({ components: [] }).catch(() => {}); });
 }
 
+/** Owner tool: give a player one Mythic cat (an unsold one-of-one). Returns the granted cat, or null if every Mythic is already taken. */
+export function grantMythic(store, uid, model = null) {
+  const s = state(store);
+  s.mythicsSold ??= [];
+  const taken = new Set(s.mythicsSold);
+  const choice = (model && MYTHIC_MODELS.includes(model) && !taken.has(model)) ? model : MYTHIC_MODELS.find((m) => !taken.has(m));
+  if (!choice) return null;
+  const cat = { number: mythicNumber(choice), model: choice, backdrop: MYTHIC_BACKDROP, symbol: pick(SYMBOL_W), price: priceOf({ model: choice }) };
+  if (!(s.sold ??= []).includes(keyOfCat(cat))) s.sold.push(keyOfCat(cat));
+  s.mythicsSold.push(choice);
+  s.owned.push({ ...cat, owner: uid, t: Date.now(), paidUsd: 0, how: 'grant' });
+  logActivity(store, { type: 'cat', how: 'grant', user: uid, number: cat.number, model: cat.model, usd: cat.price });
+  store.dirty = true;
+  return cat;
+}
+
+// --- Mythic cat badge: a player equips one owned Mythic cat; its picture shows as their wallet thumbnail (!bal). ---
+/** The Mythic cat a player has equipped as their badge, or null (also null if they no longer own it or it isn't a Mythic). */
+export const equippedBadge = (store, uid) => {
+  const n = store.peek?.(uid)?.badgeCat ?? store.data.users?.[uid]?.badgeCat;
+  if (n == null) return null;
+  const cat = state(store).owned.find((c) => c.number === n && c.owner === uid);
+  return cat && MYTHIC_MODELS.includes(cat.model) ? cat : null;
+};
+/** The badge cat's card picture (PNG buffer) for a player's wallet, or null if they have none equipped. */
+export const badgeCatImage = (store, uid) => { const cat = equippedBadge(store, uid); return cat ? renderCatCard(cat) : null; };
+
+async function badgeFlow(ctx) {
+  const { store, user } = ctx;
+  const arg = (ctx.args[1] ?? '').toLowerCase();
+  if (['off', 'none', 'clear', 'remove', 'unequip'].includes(arg)) {
+    const u = store.data.users[user.id];
+    if (u?.badgeCat != null) { delete u.badgeCat; store.dirty = true; }
+    return ctx.reply({ content: '🏷️ Badge cleared — your wallet shows your avatar again.' });
+  }
+  const number = parseCatNo(ctx.args[1]);
+  if (number == null) return ctx.fail(`Set one of your **Mythic** cats as your wallet badge: \`${P}cat badge <number>\` (or \`${P}cat badge off\` to remove it).`);
+  const cat = state(store).owned.find((c) => c.number === number && c.owner === user.id);
+  if (!cat) return ctx.fail(`You don't own ${num(number)}.`);
+  if (!MYTHIC_MODELS.includes(cat.model)) return ctx.fail(`Only **Mythic** cats can be set as your badge — ${num(number)} (${cat.model}) isn't a Mythic.`);
+  (store.data.users[user.id] ??= {}).badgeCat = number;
+  store.dirty = true;
+  const png = renderCatCard(cat);
+  const e = makeEmbed({ user, title: '🏷️ Badge set', color: COLORS.win ?? 0x57f287, description: `**${cat.model}** ${num(number)} is now your badge — it shows as the picture on your wallet (\`${P}bal\`).` });
+  if (png) e.setImage('attachment://badge.png');
+  return ctx.reply({ embeds: [e], files: png ? [new AttachmentBuilder(png, { name: 'badge.png' })] : [] });
+}
+
 export const catsCommand = {
   name: 'inv', aliases: ['inventory', 'cats', 'cat', 'mycats', 'collection', 'frogs', 'ribits'], category: 'shop',
-  usage: 'inv [@user|userID]  ·  inv gift @user <number>  ·  inv drop [number]', description: 'Inventory: see the Scared Cats, Ribits, Dolls and Calm Dogs someone owns, gift one, or drop one',
-  details: `\`${P}inv\` (inventory) shows your Scared Cats, Ribits, Dolls and Calm Dogs (\`${P}inv @user\` for someone else's). \`${P}inv gift @user <number>\` gives one away.\n\`${P}inv drop <number>\` (or just \`${P}inv drop\` to pick from a list) **throws one of your cats away for good**: it's deleted and never comes back. You can only drop your own cats.`,
+  usage: 'inv [@user|userID]  ·  inv gift @user <number>  ·  inv drop [number]  ·  inv badge <number>', description: 'Inventory: see the Scared Cats, Ribits, Dolls and Calm Dogs someone owns, gift one, drop one, or set a Mythic badge',
+  details: `\`${P}inv\` (inventory) shows your Scared Cats, Ribits, Dolls and Calm Dogs (\`${P}inv @user\` for someone else's). \`${P}inv gift @user <number>\` gives one away.\n\`${P}inv drop <number>\` (or just \`${P}inv drop\` to pick from a list) **throws one of your cats away for good**: it's deleted and never comes back. You can only drop your own cats.\n\`${P}cat badge <number>\` sets one of your **Mythic** cats as your **badge** — its picture shows on your wallet (\`${P}bal\`) instead of your avatar. \`${P}cat badge off\` removes it. One at a time.`,
   async run(ctx) {
+    if (['badge', 'equip', 'display', 'showcase'].includes(ctx.args[0]?.toLowerCase())) return badgeFlow(ctx);
     if (['drop', 'remove', 'delete', 'trash'].includes(ctx.args[0]?.toLowerCase())) return dropFlow(ctx);
     // !cats gift @user <number>: give one of your cats (or buy a listed one for them), same as !gift.
     if (['gift', 'give'].includes(ctx.args[0]?.toLowerCase())) {

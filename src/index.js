@@ -1,11 +1,15 @@
+import './memecoins.js'; // adds meme coins to COINS before anything snapshots the coin list
 import 'dotenv/config';
-import { ActivityType, Client, Events, GatewayIntentBits } from 'discord.js';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { ActivityType, AttachmentBuilder, Client, EmbedBuilder, Events, GatewayIntentBits } from 'discord.js';
 import { PREFIX, PRICE_REFRESH_MS, COMMAND_COOLDOWN_MS, OWNER_IDS, DAILY_COOLDOWN_MS, COINS, STARTING_USD } from './config.js';
 import { randInt, scale } from './util.js';
 import { Store } from './store.js';
 import { Market } from './market.js';
 import { lookup, canSee } from './commands.js';
 import { startForex } from './forex.js';
+import { startNetwork } from './network.js';
 import { startStocks, noteChat } from './stocks.js';
 import { startLottery } from './lottery.js';
 import { errorEmbed } from './util.js';
@@ -13,7 +17,7 @@ import { syncCoinEmojis } from './emojis.js';
 import { refundOpenDuels } from './duel.js';
 import { refundB4bPots } from './b4b.js';
 import { refundHeldBets, queueRefundNotices, announceQueuedRefunds, startHeartbeat } from './inplay.js';
-import { settleFragAuctions } from './frag.js';
+import { settleFragAuctions, clearAllListings } from './frag.js';
 import { isDisabled } from './disable.js';
 import { settleSportsBets } from './sports.js';
 import { runMiners, migrateRat, sendShopRefundDMs, wipeRatsOnce } from './rat.js';
@@ -23,6 +27,8 @@ import { sendResetDMs, sendXmasDMs } from './notice.js';
 import { initVerified } from './verify.js';
 import { initStars } from './star.js';
 import { initSupporters } from './supporter.js';
+import { initBugHunters } from './bughunter.js';
+import { initStreaks, lifetime } from './history.js';
 import { dropShortNames } from './dropnames.js';
 import { rollbackBalances } from './rollback.js';
 import { resetNamesOnce, addTicket } from './usernames.js';
@@ -31,8 +37,10 @@ import { countMessage } from './chat.js';
 import { handleGiftOpen } from './giftopen.js';
 import { checkSeason, syncRanks, fixSeasonOnce } from './ranked.js';
 import { loadBans, isBanned, BANNED_TEXT } from './bans.js';
-import { restock } from './cats.js';
+import { restock, grantMythic } from './cats.js';
 import { handleJobButton, payJobs } from './jobs.js';
+import { launderTick } from './launder.js';
+import { refundHeists } from './heist.js';
 import { resetVaultsOnce, freeResetAllOnce, remindFreeResetOnce, handleVaultButton, autoTransfers, returnTheftsOnce } from './vault.js';
 import { reopenVcGodOnce } from './packs.js';
 import { enforceWalletCap } from './walletcap.js';
@@ -59,6 +67,7 @@ rollbackBalances(store, DATA_FILE); // one-time: wallets back to the 5:52 PM bac
 // (saved, so they still go out if the bot crashes again before it logs in).
 queueRefundNotices(store, refundOpenDuels(store)); // duels interrupted by a restart
 queueRefundNotices(store, refundB4bPots(store));   // !b4b match pots
+queueRefundNotices(store, refundHeists(store));     // bank-heist antes interrupted by a restart
 queueRefundNotices(store, refundHeldBets(store));  // every other game
 store.flush();
 startHeartbeat(store);
@@ -66,6 +75,8 @@ setDec10(!!store.data.released?.dec10); // the Dec 10 update is held until !rele
 initVerified(store);
 initStars(store);       // star badges after starred players' names
 initSupporters(store);  // Early Supporter badges after their names
+initBugHunters(store);  // Bug Hunter badges after their names
+initStreaks(store);     // 🔥 win streak (x1, x2, ...) after their names
 dropShortNames(store);  // one-time: every 2-letter username goes back to unclaimed (src/dropnames.js)     // verified badges after verified players' names
 resetVaultsOnce(store); // one-time: close a player's vaults (coins go back to their wallet) so they can make a new one
 reopenVcGodOnce(store); // one-time: let VC God be pulled one more time
@@ -113,12 +124,57 @@ if (!store.data.resets.includes(STARTER_RESET_ID)) {
   for (const id of Object.keys(store.data.users)) {
     const coin = coins[randInt(0, coins.length - 1)];
     const price = market.prices[coin] || COINS[coin].price;
-    store.add(id, coin, Math.floor((STARTING_USD / price) * scale(coin)));
+    store.add(id, coin, Math.floor(((STARTING_USD / 1e6) / price) * scale(coin)));
     n++;
   }
   store.data.resets.push(STARTER_RESET_ID);
   store.dirty = true;
-  console.log(`Gave ${n} existing player${n === 1 ? '' : 's'} the $${STARTING_USD.toLocaleString('en-US')} starter pack.`);
+  console.log(`Gave ${n} existing player${n === 1 ? '' : 's'} the $${(STARTING_USD / 1e6).toLocaleString('en-US')} starter pack.`);
+}
+
+// One-time (Dec 2026): the whole economy was rescaled to realistic dollar amounts (jobs, packs, shop, rewards, crime — everything ÷1,000,000; coin prices untouched).
+// Existing wallets/vaults held millions-era balances that make no sense next to $2 packs, so wipe once to the new scale and re-give the new starter.
+const RESCALE_WIPE_ID = 'economy-rescale-2026-12-19';
+if (!store.data.resets.includes(RESCALE_WIPE_ID)) {
+  const coins = Object.keys(COINS);
+  for (const u of Object.values(store.data.users)) { u.balances = {}; delete u.dirty; if (u.job) u.job.earned = 0; if (u.ranked) u.ranked = { matches: 0, wins: 0, losses: 0, wagered: 0, won: 0 }; }
+  for (const v of Object.values(store.data.vaults ?? {})) { v.balances = {}; v.netIn = 0; v.log = []; }
+  store.data.duelEscrow = {};
+  let w = 0;
+  for (const id of Object.keys(store.data.users)) {
+    const coin = coins[randInt(0, coins.length - 1)];
+    const price = market.prices[coin] || COINS[coin].price;
+    store.add(id, coin, Math.floor(((STARTING_USD / 1e6) / price) * scale(coin)));
+    w++;
+  }
+  store.data.resets.push(RESCALE_WIPE_ID);
+  store.dirty = true;
+  console.log(`Economy rescaled: wiped ${w} wallet${w === 1 ? '' : 's'} + all vaults, re-gave the $${(STARTING_USD / 1e6).toLocaleString('en-US')} starter.`);
+}
+
+// One-time (owner): give a specific player a Mythic cat.
+const GIVE_MYTHIC_ID = 'give-mythic-1539451674576551946-2026-12-19';
+if (!store.data.resets.includes(GIVE_MYTHIC_ID)) {
+  const cat = grantMythic(store, '1539451674576551946');
+  store.data.resets.push(GIVE_MYTHIC_ID);
+  store.dirty = true;
+  console.log(cat ? `Gave 1539451674576551946 Mythic ${cat.model} #${cat.number}.` : 'Could not give a Mythic (every Mythic is already taken).');
+}
+
+// One-time (owner): reset everyone's net P&L to $0, and take every username off the !frag market (auctions and sales; held bids refunded).
+const RESET_NET_FRAG_ID = 'reset-net-clear-frag-2026-12-19';
+if (!store.data.resets.includes(RESET_NET_FRAG_ID)) {
+  let nn = 0;
+  for (const u of Object.values(store.data.users)) {
+    if (!u.lifetime && !u.history?.length) continue;
+    const lt = lifetime(u);
+    lt.net = 0; lt.best = 0; lt.worst = 0; lt.netResetAt = Date.now();
+    nn++;
+  }
+  const fn = clearAllListings(store);
+  store.data.resets.push(RESET_NET_FRAG_ID);
+  store.dirty = true;
+  console.log(`Reset net for ${nn} player${nn === 1 ? '' : 's'} and cleared ${fn} frag listing${fn === 1 ? '' : 's'}.`);
 }
 const lastUsed = new Map();
 
@@ -172,10 +228,25 @@ client.once(Events.ClientReady, async (c) => {
     if (c.application.description !== 'fake crypto casino') await c.application.edit({ description: 'fake crypto casino' });
   } catch (err) { console.warn('[bio] could not set About Me:', err.message); }
   c.user.setPresence({ activities: [{ name: `${PREFIX}help`, state: `${PREFIX}help`, type: ActivityType.Custom }], status: "online" });
+  // One-time (owner request): post once in the #・bots channel on the next restart — an embed with an image.
+  // No pings: allowedMentions parse [] means it can never notify anyone.
+  if (!store.data.zayGoatEmbed) {
+    store.data.zayGoatEmbed = true;
+    store.dirty = true;
+    const isBots = (ch) => /^[ㆍ・·•∙⋅･]bots$/u.test((ch?.name ?? '').trim().toLowerCase());
+    const assetDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'assets');
+    const file = new AttachmentBuilder(path.join(assetDir, 'zay.png'), { name: 'zay.png' });
+    const embed = new EmbedBuilder().setColor(0x010101).setTitle('Zay is the goat').setImage('attachment://zay.png');
+    for (const guild of c.guilds.cache.values()) {
+      const ch = guild.channels.cache.find((x) => x.isTextBased?.() && isBots(x));
+      if (ch) { ch.send({ embeds: [embed], files: [file], allowedMentions: { parse: [] } }).catch(() => {}); console.log('[startup] Posted the "Zay is the goat" embed in #・bots.'); break; }
+    }
+  }
   await refreshPrices();
   setInterval(refreshPrices, PRICE_REFRESH_MS);
   // Forex (!fx, owners only for now): simulated prices around the real exchange rates, plus liquidations.
   try { startForex({ store, market, client }); } catch (err) { console.error('[fx] start error:', err); }
+  try { startNetwork({ store, market }); } catch (err) { console.error('[network] start error:', err); }
   try { startStocks({ store, client }); } catch (err) { console.error('[stocks] start error:', err); }
   // Lottery (!lottery): draws a winner every 12 hours, then starts a new round.
   try { startLottery({ store, market, client }); } catch (err) { console.error('[lottery] start error:', err); }
@@ -303,6 +374,7 @@ client.on(Events.InteractionCreate, (i) => handleLoanButton(i, store, market).ca
 client.on(Events.InteractionCreate, (i) => handlePoliceButton(i, store, market).catch((err) => console.error('[police] button error:', err))); // 👮 Police job (police.js)
 setInterval(() => { try { loanTick(store, market, client); } catch (err) { console.error('[loans] tick error:', err); } }, 60_000).unref();
 setInterval(() => { try { payJobs(store, market); } catch (err) { console.error('[jobs] pay error:', err); } }, 60_000).unref();
+setInterval(() => { try { launderTick(store, market, client); } catch (err) { console.error('[launder] tick error:', err); } }, 60_000).unref();
 // Frozen vaults waiting for a transfer: move them automatically if no Banker did within 10 minutes (vault.js).
 setInterval(() => { try { autoTransfers(store, market, client); } catch (err) { console.error('[vault] auto transfer error:', err); } }, 60_000).unref();
 // Chat rewards: every 750 messages pays $50k of a random coin (see chat.js).

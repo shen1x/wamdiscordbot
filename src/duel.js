@@ -1,7 +1,7 @@
 // Player-vs-player wagers. A shared challenge flow (Accept/Decline, stakes held by the bot,
 // payout, refund after restarts) plus four game modes: dice, coinflip, rock-paper-scissors, blackjack.
 // Connect 4 duels live in connect4.js and use the same flow.
-import { ActionRowBuilder, AttachmentBuilder, ButtonBuilder, ButtonStyle, MessageFlags } from 'discord.js';
+import { ActionRowBuilder, AttachmentBuilder, ButtonBuilder, ButtonStyle, MessageFlags, StringSelectMenuBuilder } from 'discord.js';
 import { COINS } from './config.js';
 import {
   COLORS, makeEmbed, fmtAmount, fmtUsd, coinAmount, coinAmountSigned, coinImage, parseAmount, resolveCoin,
@@ -23,15 +23,20 @@ const isUserArg = (a) => /^(<@!?\d{17,20}>|\d{17,20})$/.test(a ?? '');
 export const looksLikeDuel = (args) => args.some(isUserArg);
 const nameOf = (u) => u.displayName ?? u.username;
 const btn = (id, label, style = ButtonStyle.Secondary) => new ButtonBuilder().setCustomId(id).setLabel(label).setStyle(style);
+/** Each player's own coin + stake in a duel (players may stake different coins of equal value). */
+const wagerOf = (d, uid) => d.wager?.[uid] ?? { coin: d.coin, stake: d.stake };
 
 /** Refund stakes from duels that were still running when the bot stopped. Call once at startup. */
 export function refundOpenDuels(store) {
   const open = store.data.duelEscrow ?? {};
   const refunds = []; // for the refund messages (inplay.js announceRefunds)
   for (const d of Object.values(open)) {
-    store.add(d.a, d.coin, d.stake);
-    store.add(d.b, d.coin, d.stake);
-    for (const uid of [d.a, d.b]) refunds.push({ uid, coin: d.coin, units: d.stake, game: (d.game ?? 'duel').toLowerCase(), channelId: d.channelId ?? null, t: Date.now() });
+    // Newer escrow stores a per-player wager; older ones stored one coin/stake with a/b or a players array.
+    const items = d.wager ?? (d.players ? d.players.map((uid) => ({ uid, coin: d.coin, stake: d.stake })) : [{ uid: d.a, coin: d.coin, stake: d.stake }, { uid: d.b, coin: d.coin, stake: d.stake }]);
+    for (const it of items) {
+      store.add(it.uid, it.coin, it.stake);
+      refunds.push({ uid: it.uid, coin: it.coin, units: it.stake, game: (d.game ?? 'duel').toLowerCase(), channelId: d.channelId ?? null, t: Date.now() });
+    }
   }
   if (Object.keys(open).length) console.log(`Refunded ${Object.keys(open).length} unfinished duel(s).`);
   store.data.duelEscrow = {};
@@ -88,22 +93,36 @@ async function parseChallenge(ctx) {
  */
 async function challenge(ctx, p, { game, title, rules }) {
   const { store, market, user } = ctx;
-  const { target, coin, stake } = p;
-  const stakeText = `${coinAmount(stake, coin)} ${coin} (${fmtUsd(market.usd(coin, stake))})`;
-  const msg = await ctx.reply({
+  const { target, coin: aCoin, stake: aStake } = p;
+  const usd = market.usd(aCoin, aStake);            // the stake's value; the opponent matches this in their coin
+  const bStakeOf = (c) => usd / market.prices[c];   // units of coin c worth the same value
+  let bCoin = aCoin;                                // the opponent's coin (defaults to the challenger's)
+  const stakeText = `${coinAmount(aStake, aCoin)} ${aCoin} (${fmtUsd(usd)})`;
+
+  // The opponent's coin menu: coins they can cover the matching value in, challenger's coin always first.
+  const coinMenu = () => {
+    const list = Object.keys(COINS).filter((c) => c === aCoin || canCover(store, market, target.id, c, bStakeOf(c)));
+    if (!list.includes(aCoin)) list.unshift(aCoin);
+    const opts = list.slice(0, 25).map((c) => ({ label: `${c.toUpperCase()} · ${coinAmount(bStakeOf(c), c)}`, value: c, default: c === bCoin }));
+    return new ActionRowBuilder().addComponents(new StringSelectMenuBuilder().setCustomId('duel_coin').setPlaceholder(`Your coin: ${bCoin.toUpperCase()}`).addOptions(opts));
+  };
+  const btnRow = new ActionRowBuilder().addComponents(btn('duel_accept', 'Accept', ButtonStyle.Success), btn('duel_decline', 'Decline', ButtonStyle.Danger));
+  const render = () => ({
     content: `${target}, you've been challenged to a wager!`,
     allowedMentions: { users: [target.id] },
     embeds: [makeEmbed({
-      user, title: `⚔️ ${title}`, color: COINS[coin].color, thumbnail: coinImage(coin),
+      user, title: `⚔️ ${title}`, color: COINS[aCoin].color, thumbnail: coinImage(aCoin),
       description: [
-        `${user} wants to wager ${stakeText} against you.`,
-        `Winner takes ${coinAmount(stake * 2, coin)} ${coin} · ${rules}`,
+        `${user} stakes ${stakeText}.`,
+        `You match the **value** — currently **${coinAmount(bStakeOf(bCoin), bCoin)} ${bCoin.toUpperCase()}** (${fmtUsd(usd)}). Pick a different coin below if you like.`,
+        `Winner takes both stakes · ${rules}`,
         '',
         `${target}, do you accept? *(expires in 60s)*`,
       ].join('\n'),
     })],
-    components: [new ActionRowBuilder().addComponents(btn('duel_accept', 'Accept', ButtonStyle.Success), btn('duel_decline', 'Decline', ButtonStyle.Danger))],
+    components: [coinMenu(), btnRow],
   });
+  const msg = await ctx.reply(render());
 
   return new Promise((resolve) => {
     const collector = msg.createMessageComponentCollector({ time: ACCEPT_MS });
@@ -119,31 +138,41 @@ async function challenge(ctx, p, { game, title, rules }) {
         await close(i.user.id === target.id ? `${target} declined the wager.` : `${user} cancelled the wager.`);
         return resolve(null);
       }
+      if (i.customId === 'duel_coin') {
+        if (i.user.id !== target.id) return i.reply({ content: 'Only the challenged player picks their coin.', flags: MessageFlags.Ephemeral });
+        const c = i.values[0];
+        if (!COINS[c]) return i.deferUpdate();
+        if (!canCover(store, market, target.id, c, bStakeOf(c))) return i.reply({ content: shortText(store, market, target.id, c, bStakeOf(c)), flags: MessageFlags.Ephemeral });
+        bCoin = c;
+        return i.update(render());
+      }
       if (i.user.id !== target.id) {
         return i.reply({ content: i.user.id === user.id ? `Waiting for ${nameOf(target)} to accept.` : "This wager isn't for you.", flags: MessageFlags.Ephemeral });
       }
       if (duels.has(user.id) || duels.has(target.id)) return i.reply({ content: 'One of you is already in another duel.', flags: MessageFlags.Ephemeral });
-      if (!canCover(store, market, target.id, coin, stake)) {
-        return i.reply({ content: shortText(store, market, target.id, coin, stake), flags: MessageFlags.Ephemeral });
+      const bStake = bStakeOf(bCoin);
+      if (!canCover(store, market, target.id, bCoin, bStake)) {
+        return i.reply({ content: shortText(store, market, target.id, bCoin, bStake), flags: MessageFlags.Ephemeral });
       }
       settled = true;
       collector.stop();
-      if (!takeStake(store, market, user.id, coin, stake)) {
+      if (!takeStake(store, market, user.id, aCoin, aStake)) {
         await i.deferUpdate();
-        await close(`${user} no longer has enough ${coin}. Wager cancelled.`);
+        await close(`${user} no longer has enough ${aCoin}. Wager cancelled.`);
         return resolve(null);
       }
-      if (!takeStake(store, market, target.id, coin, stake)) { // can't happen after the check above, but never take one stake only
-        store.add(user.id, coin, stake);
+      if (!takeStake(store, market, target.id, bCoin, bStake)) { // never take one stake only
+        store.add(user.id, aCoin, aStake);
         await i.deferUpdate();
-        await close(`${target} no longer has enough ${coin}. Wager cancelled.`);
+        await close(`${target} no longer has enough ${bCoin}. Wager cancelled.`);
         return resolve(null);
       }
 
-      const d = { id: msg.id, game, title, a: user, b: target, coin, stake, store, market, msg, channel: msg.channel, timer: null };
+      const wager = { [user.id]: { coin: aCoin, stake: aStake }, [target.id]: { coin: bCoin, stake: bStake } };
+      const d = { id: msg.id, game, title, a: user, b: target, coin: aCoin, stake: aStake, wager, store, market, msg, channel: msg.channel, timer: null };
       duels.set(user.id, d);
       duels.set(target.id, d);
-      store.data.duelEscrow = { ...(store.data.duelEscrow ?? {}), [d.id]: { a: user.id, b: target.id, coin, stake, game: title, channelId: msg.channelId ?? msg.channel?.id ?? null } };
+      store.data.duelEscrow = { ...(store.data.duelEscrow ?? {}), [d.id]: { wager: [{ uid: user.id, coin: aCoin, stake: aStake }, { uid: target.id, coin: bCoin, stake: bStake }], game: title, channelId: msg.channelId ?? msg.channel?.id ?? null } };
       store.dirty = true;
       resolve({ d, i });
     }));
@@ -156,8 +185,7 @@ async function challenge(ctx, p, { game, title, rules }) {
 function cleanup(d) {
   clearTimeout(d.timer);
   d.collector?.stop('done');
-  duels.delete(d.a.id);
-  duels.delete(d.b.id);
+  for (const u of (d.players ?? [d.a, d.b])) duels.delete(u.id);
   if (d.store.data.duelEscrow) delete d.store.data.duelEscrow[d.id];
   d.store.dirty = true;
 }
@@ -180,11 +208,16 @@ async function finish(d, winner, lines, show) {
   d.over = true;
   cleanup(d);
   const loser = winner.id === d.a.id ? d.b : d.a;
-  d.store.add(winner.id, d.coin, d.stake * 2);
-  recordBet({ store: d.store, market: d.market, user: winner }, d.game, d.coin, d.stake, d.stake * 2);
-  recordBet({ store: d.store, market: d.market, user: loser }, d.game, d.coin, d.stake, 0);
+  const w = wagerOf(d, winner.id), l = wagerOf(d, loser.id);
+  d.store.add(winner.id, w.coin, w.stake); // own stake back
+  d.store.add(winner.id, l.coin, l.stake); // plus the loser's stake (same coin → just stacks to 2×)
+  recordBet({ store: d.store, market: d.market, user: winner }, d.game, w.coin, w.stake, w.stake * 2);
+  recordBet({ store: d.store, market: d.market, user: loser }, d.game, l.coin, l.stake, 0);
+  const wonLine = w.coin === l.coin
+    ? `${winner} won ${coinAmountSigned(l.stake, l.coin)} ${l.coin}`
+    : `${winner} won ${coinAmount(l.stake, l.coin)} ${l.coin} and kept their ${coinAmount(w.stake, w.coin)} ${w.coin}`;
   const embed = duelEmbed(d, `🏆 ${nameOf(winner)} wins the ${d.title.toLowerCase()}!`, [
-    `### +${fmtUsd(d.market.usd(d.coin, d.stake))}`, ...lines, `${winner} won ${coinAmountSigned(d.stake, d.coin)} ${d.coin}`,
+    `### +${fmtUsd(d.market.usd(l.coin, l.stake))}`, ...lines, wonLine,
   ]);
   const out = await (show ?? ((x) => d.msg.edit(x)))({ content: '', embeds: [embed], components: [], allowedMentions: { parse: [] }, ...finalPicture(d, embed, winner) });
   await announceRankUps(d.channel ?? d.msg?.channel); // "ranked up to Silver 3!"
@@ -197,8 +230,9 @@ async function draw(d, lines, show) {
   d.over = true;
   cleanup(d);
   for (const u of [d.a, d.b]) {
-    d.store.add(u.id, d.coin, d.stake);
-    recordBet({ store: d.store, market: d.market, user: u }, d.game, d.coin, d.stake, d.stake);
+    const g = wagerOf(d, u.id);
+    d.store.add(u.id, g.coin, g.stake);
+    recordBet({ store: d.store, market: d.market, user: u }, d.game, g.coin, g.stake, g.stake);
   }
   const embed = duelEmbed(d, `🤝 ${d.title}: draw`, [...lines, '', 'Both stakes were returned.']);
   const out = await (show ?? ((x) => d.msg.edit(x)))({ content: '', embeds: [embed], components: [], allowedMentions: { parse: [] }, ...finalPicture(d, embed, null) });
@@ -212,7 +246,12 @@ const DICE_WINS = 3;
 const DICE_TURN_MS = 120_000;
 const scoreLine = (d) => `**${nameOf(d.a)}** ${d.score[d.a.id]} – ${d.score[d.b.id]} **${nameOf(d.b)}**`;
 
+// 2v2 dice duels are held back (not live yet). Flip TEAM_DUELS_LIVE to true to release them.
+const TEAM_DUELS_LIVE = true;
 export async function startDuel(ctx) {
+  const mentions = ctx.args.filter(isUserArg);
+  if (TEAM_DUELS_LIVE && mentions.length === 3) return startTeamDuel(ctx);
+  if (mentions.length > 1) return ctx.fail(TEAM_DUELS_LIVE ? 'Dice duel is 1v1 (`!dice @user sol $10`) or 2v2 (`!dice @teammate @opp1 @opp2 sol $10`).' : 'Dice duel is 1v1: `!dice @user sol $10`.');
   const p = await parseChallenge(ctx);
   if (!p) return;
   const r = await challenge(ctx, p, { game: 'duel', title: 'Dice duel', rules: `first to **${DICE_WINS}** · higher \`!roll\` (1–100) wins each round` });
@@ -241,7 +280,8 @@ export const rollCommand = {
   usage: 'roll', description: 'Roll your turn in a dice duel',
   async run(ctx) {
     const d = duels.get(ctx.user.id);
-    if (!d || d.game !== 'duel') return ctx.fail('You\'re not in a dice duel. Start one with `!dice @user sol $10`.');
+    if (!d || (d.game !== 'duel' && d.game !== 'duel2')) return ctx.fail('You\'re not in a dice duel. Start one with `!dice @user sol $10`.');
+    if (d.game === 'duel2') return teamRoll(ctx, d);
     const current = d.order[d.turn];
     if (current.id !== ctx.user.id) return ctx.fail(`It's ${current}'s turn to roll.`);
 
@@ -273,6 +313,173 @@ export const rollCommand = {
 };
 
 // ───────────────────────────── Coinflip duel ─────────────────────────────
+
+// ───────────────────────────── 2v2 Dice duel (!dice @mate @o1 @o2 → !roll) ─────────────────────────────
+// Four players, two teams. Everyone stakes the same; each round all four `!roll` (1–100) and the higher
+// TEAM TOTAL (sum of the pair) wins the round. First team to DICE_WINS takes the pot; the winning pair
+// splits it (each gets back 2× their stake). Ties replay the round.
+const teamNames = (team) => team.map(nameOf).join(' & ');
+const TEAM_OF = (d, uid) => (d.teamA.some((u) => u.id === uid) ? 'A' : 'B');
+const teamEmbed = (d, title, lines) => makeEmbed({ title, color: COINS[d.coin].color, thumbnail: coinImage(d.coin), description: lines.filter((l) => l != null).join('\n') });
+const teamScoreLine = (d) => `**${teamNames(d.teamA)}** ${d.score.A} – ${d.score.B} **${teamNames(d.teamB)}**`;
+const teamReply = (ctx, d, title, lines) => ctx.reply({ embeds: [teamEmbed(d, title, [...lines, '', teamScoreLine(d)])], allowedMentions: { parse: [] } });
+
+async function startTeamDuel(ctx) {
+  const { store, market, user } = ctx;
+  const users = [];
+  for (const a of ctx.args.filter(isUserArg)) { const u = await ctx.resolveUser(a); if (!u) { await ctx.fail("I couldn't find one of those users."); return; } users.push(u); }
+  const [mate, o1, o2] = users;
+  const all = [user, mate, o1, o2];
+  if (all.some((u) => u.bot)) return ctx.fail('Everyone in a 2v2 must be a (human) player.');
+  if (new Set(all.map((u) => u.id)).size !== 4) return ctx.fail('Pick three different players: `!dice @teammate @opp1 @opp2 sol $10`.');
+  for (const u of all) if (duels.has(u.id)) return ctx.fail(`${u.id === user.id ? 'You are' : `${nameOf(u)} is`} already in a duel.`);
+
+  const rest = ctx.args.filter((a) => !isUserArg(a));
+  const coinArg = rest.find((a) => resolveCoin(a));
+  const aCoin = resolveCoin(coinArg) ?? (rest.some(isAllWord) ? biggestCoin(ctx, 'dice') : null);
+  if (!aCoin) return ctx.fail('Which coin? Example: `@teammate @opp1 @opp2 sol $10`');
+  const problem = coinProblem('dice', aCoin, user.id);
+  if (problem) return ctx.fail(problem);
+  const amtArg = rest.filter((a) => a !== coinArg)[0];
+  const aStake = parseAmount(amtArg, aCoin, store.get(user.id, aCoin), market.prices[aCoin]);
+  if (!aStake) return ctx.fail('Enter a stake like `$10`, `0.5` or `all`.');
+  if (!canCover(store, market, user.id, aCoin, aStake)) return ctx.fail(shortText(store, market, user.id, aCoin, aStake));
+  if (/^(all|max)$/i.test(amtArg ?? '') && !(await confirmAllIn(ctx, aCoin, aStake, 'stake'))) return;
+
+  const usd = market.usd(aCoin, aStake);          // everyone matches this value in their own coin
+  const bStakeOf = (c) => usd / market.prices[c];
+  const teamA = [user, mate], teamB = [o1, o2];
+  const need = new Set([mate.id, o1.id, o2.id]);
+  const got = new Set();
+  const idset = new Set(all.map((u) => u.id));
+  const picks = {}; // acceptor uid -> chosen coin (defaults to the challenger's)
+  const coinFor = (uid) => picks[uid] ?? aCoin;
+
+  const coinMenu = () => new ActionRowBuilder().addComponents(new StringSelectMenuBuilder().setCustomId('duel_coin')
+    .setPlaceholder('Pick your coin (optional)').addOptions(Object.keys(COINS).slice(0, 25).map((c) => ({ label: `${c.toUpperCase()} · ${coinAmount(bStakeOf(c), c)}`, value: c }))));
+  const btnRow = new ActionRowBuilder().addComponents(btn('duel_accept', 'Accept', ButtonStyle.Success), btn('duel_decline', 'Decline', ButtonStyle.Danger));
+  const pickLine = () => [mate, o1, o2].map((u) => `${nameOf(u)} **${coinFor(u.id).toUpperCase()}**${got.has(u.id) ? ' ✓' : ''}`).join(' · ');
+  const render = (footer) => ({
+    content: `${mate} ${o1} ${o2} — you've been pulled into a 2v2!`,
+    allowedMentions: { users: [mate.id, o1.id, o2.id] },
+    embeds: [makeEmbed({ user, title: '⚔️ Dice duel · 2v2', color: COINS[aCoin].color, thumbnail: coinImage(aCoin), description: [
+      `**${teamNames(teamA)}**  vs  **${teamNames(teamB)}**`,
+      `Everyone stakes **${fmtUsd(usd)}** worth · ${user} put in ${coinAmount(aStake, aCoin)} ${aCoin.toUpperCase()}. Pick your own coin below if you like.`,
+      `Each round all four \`!roll\` (1–100); higher **team total** wins, first to **${DICE_WINS}** · winning pair splits the pot.`,
+      '', `Coins — ${pickLine()}`, '', footer].join('\n') })],
+    components: [coinMenu(), btnRow],
+  });
+  const msg = await ctx.reply(render(`${mate}, ${o1} and ${o2} — pick a coin (optional) and click **Accept**. *(expires in 60s)*`));
+
+  let settled = false;
+  const collector = msg.createMessageComponentCollector({ time: ACCEPT_MS });
+  const close = (text) => msg.edit({ content: '', embeds: [makeEmbed({ color: COLORS.push, description: text })], components: [] }).catch(() => {});
+  collector.on('collect', safeHandler('team-accept', async (i) => {
+    if (settled) return i.deferUpdate();
+    if (i.customId === 'duel_decline' && idset.has(i.user.id)) {
+      settled = true; collector.stop(); await i.deferUpdate();
+      return close(i.user.id === user.id ? `${user} cancelled the 2v2.` : `${nameOf(i.user)} declined — 2v2 cancelled.`);
+    }
+    if (!need.has(i.user.id)) return i.reply({ content: i.user.id === user.id ? 'Waiting for the other three.' : "This duel isn't for you.", flags: MessageFlags.Ephemeral });
+    if (i.customId === 'duel_coin') {
+      const c = i.values[0];
+      if (!COINS[c]) return i.deferUpdate();
+      if (!canCover(store, market, i.user.id, c, bStakeOf(c))) return i.reply({ content: shortText(store, market, i.user.id, c, bStakeOf(c)), flags: MessageFlags.Ephemeral });
+      picks[i.user.id] = c;
+      return i.update(render(`Accepted: **${got.size}/3**. Pick a coin (optional) and click **Accept**.`));
+    }
+    if (duels.has(i.user.id)) return i.reply({ content: "You're already in another duel.", flags: MessageFlags.Ephemeral });
+    const myCoin = coinFor(i.user.id);
+    if (!canCover(store, market, i.user.id, myCoin, bStakeOf(myCoin))) return i.reply({ content: shortText(store, market, i.user.id, myCoin, bStakeOf(myCoin)), flags: MessageFlags.Ephemeral });
+    got.add(i.user.id);
+    if (got.size < need.size) {
+      await i.deferUpdate();
+      return msg.edit(render(`Accepted: **${got.size}/3** · waiting on ${[...need].filter((x) => !got.has(x)).map((x) => `<@${x}>`).join(', ')}`)).catch(() => {});
+    }
+    settled = true; collector.stop();
+    const wager = { [user.id]: { coin: aCoin, stake: aStake } };
+    for (const u of [mate, o1, o2]) wager[u.id] = { coin: coinFor(u.id), stake: bStakeOf(coinFor(u.id)) };
+    const taken = [];
+    for (const u of all) { const g = wager[u.id]; if (takeStake(store, market, u.id, g.coin, g.stake)) taken.push(u); else break; }
+    if (taken.length !== 4) { for (const u of taken) { const g = wager[u.id]; store.add(u.id, g.coin, g.stake); } await i.deferUpdate(); return close('Someone no longer has enough to stake — 2v2 cancelled.'); }
+    const d = { id: msg.id, game: 'duel2', title: 'Dice duel (2v2)', teamA, teamB, players: all, coin: aCoin, stake: aStake, wager, store, market, msg, channel: msg.channel, timer: null, score: { A: 0, B: 0 }, round: 1, rolls: {} };
+    for (const u of all) duels.set(u.id, d);
+    store.data.duelEscrow = { ...(store.data.duelEscrow ?? {}), [d.id]: { wager: all.map((u) => ({ uid: u.id, coin: wager[u.id].coin, stake: wager[u.id].stake })), game: d.title, channelId: msg.channelId ?? msg.channel?.id ?? null } };
+    store.dirty = true;
+    armTeamTimer(d);
+    await i.update({ content: '', components: [], embeds: [teamEmbed(d, '⚔️ 2v2 on!', [`Pot: ${fmtUsd(usd * 4)} · first to ${DICE_WINS}`, '', '**Round 1** — all four type `!roll`', '', teamScoreLine(d)])] });
+  }));
+  collector.on('end', () => { if (!settled) close('Not everyone accepted in time — 2v2 expired.'); });
+}
+
+function armTeamTimer(d) {
+  clearTimeout(d.timer);
+  d.timer = setTimeout(() => {
+    const missing = d.players.filter((u) => d.rolls[u.id] == null);
+    const names = missing.map(nameOf).join(', ');
+    const aMiss = missing.some((u) => TEAM_OF(d, u.id) === 'A');
+    const bMiss = missing.some((u) => TEAM_OF(d, u.id) === 'B');
+    const p = (aMiss && bMiss)
+      ? drawTeam(d, [`⏰ ${names} didn't roll in time.`], (x) => d.channel.send(x))
+      : finishTeam(d, aMiss ? 'B' : 'A', [`⏰ ${names} didn't roll in time and forfeit${missing.length > 1 ? '' : 's'}.`], (x) => d.channel.send(x));
+    p.catch((e) => console.error('[duel2] timeout error:', e));
+  }, DICE_TURN_MS);
+}
+
+function teamRoll(ctx, d) {
+  if (d.rolls[ctx.user.id] != null) return ctx.fail(`You already rolled **${d.rolls[ctx.user.id]}** this round — waiting on the others.`);
+  const n = randInt(1, 100);
+  d.rolls[ctx.user.id] = n;
+  armTeamTimer(d);
+  const left = d.players.filter((u) => d.rolls[u.id] == null);
+  if (left.length) return ctx.reply({ embeds: [teamEmbed(d, `🎲 ${nameOf(ctx.user)} rolled ${n}`, [`Round ${d.round} · waiting on: ${left.map(nameOf).join(', ')}`, '', teamScoreLine(d)])], allowedMentions: { parse: [] } });
+
+  const totalA = d.teamA.reduce((s, u) => s + d.rolls[u.id], 0);
+  const totalB = d.teamB.reduce((s, u) => s + d.rolls[u.id], 0);
+  const detail = `${teamNames(d.teamA)} **${totalA}** (${d.teamA.map((u) => d.rolls[u.id]).join('+')}) — **${totalB}** (${d.teamB.map((u) => d.rolls[u.id]).join('+')}) ${teamNames(d.teamB)}`;
+  d.rolls = {};
+  if (totalA === totalB) { armTeamTimer(d); return teamReply(ctx, d, '🎲 Tie!', [detail, `Round ${d.round} replays — all four \`!roll\`.`]); }
+  const team = totalA > totalB ? 'A' : 'B';
+  d.score[team]++;
+  if (d.score[team] >= DICE_WINS) return finishTeam(d, team, [detail], (x) => ctx.message.channel.send(x));
+  d.round++;
+  armTeamTimer(d);
+  return teamReply(ctx, d, `🎲 ${teamNames(team === 'A' ? d.teamA : d.teamB)} win the round`, [detail, `**Round ${d.round}** — all four \`!roll\``]);
+}
+
+async function finishTeam(d, team, lines, show) {
+  if (d.over) return;
+  d.over = true;
+  cleanup(d);
+  const winners = team === 'A' ? d.teamA : d.teamB;
+  const losers = team === 'A' ? d.teamB : d.teamA;
+  // Each winner gets their own stake back plus one loser's stake (paired by index) — all in their own coins.
+  const wonLines = winners.map((w, idx) => {
+    const wg = wagerOf(d, w.id), lg = wagerOf(d, losers[idx].id);
+    d.store.add(w.id, wg.coin, wg.stake);
+    d.store.add(w.id, lg.coin, lg.stake);
+    recordBet({ store: d.store, market: d.market, user: w }, 'duel', wg.coin, wg.stake, wg.stake * 2);
+    return `${nameOf(w)} won ${coinAmount(lg.stake, lg.coin)} ${lg.coin.toUpperCase()}`;
+  });
+  for (const u of losers) { const g = wagerOf(d, u.id); recordBet({ store: d.store, market: d.market, user: u }, 'duel', g.coin, g.stake, 0); }
+  const perWin = d.market.usd(wagerOf(d, losers[0].id).coin, wagerOf(d, losers[0].id).stake);
+  const embed = teamEmbed(d, `🏆 ${teamNames(winners)} win the 2v2!`, [
+    `### +${fmtUsd(perWin)} each`, ...lines, ...wonLines, '', teamScoreLine(d)]);
+  const out = await (show ?? ((x) => d.msg.edit(x)))({ content: '', embeds: [embed], components: [], allowedMentions: { parse: [] } });
+  await announceRankUps(d.channel ?? d.msg?.channel);
+  return out;
+}
+
+async function drawTeam(d, lines, show) {
+  if (d.over) return;
+  d.over = true;
+  cleanup(d);
+  for (const u of d.players) { const g = wagerOf(d, u.id); d.store.add(u.id, g.coin, g.stake); recordBet({ store: d.store, market: d.market, user: u }, 'duel', g.coin, g.stake, g.stake); }
+  const embed = teamEmbed(d, '🤝 2v2: draw', [...lines, '', 'All four stakes were returned.']);
+  const out = await (show ?? ((x) => d.msg.edit(x)))({ content: '', embeds: [embed], components: [], allowedMentions: { parse: [] } });
+  await announceRankUps(d.channel ?? d.msg?.channel);
+  return out;
+}
 
 export async function startCoinflipDuel(ctx) {
   const p = await parseChallenge(ctx);

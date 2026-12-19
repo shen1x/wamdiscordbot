@@ -13,6 +13,7 @@ import { catNo } from './catchart.js';
 import { table as names, namesOf, listingOf, USERNAMES } from './usernames.js';
 import { isBanned } from './bans.js';
 import { isReleased } from './release.js';
+import { vaultHoldings, takeFromVault } from './vault.js';
 
 const REQUEST_MS = 30_000;          // time to accept the request
 const WINDOW_MS = 5 * 60 * 1000;    // the trade window closes after 5 minutes with nothing happening
@@ -22,12 +23,15 @@ const busy = new Set();             // players in a trade request or window righ
 const PICK_PAGE = 25; // items per page in the username/cat picker (Discord's dropdown limit)
 const catsOf = (store, uid) => (store.data.cats?.owned ?? []).filter((c) => c.owner === uid).sort((a, b) => a.number - b.number);
 const catByNum = (store, n) => (store.data.cats?.owned ?? []).find((c) => c.number === n);
-const emptyOffer = () => ({ coins: {}, names: [], cats: [], ok: false });
+const emptyOffer = () => ({ coins: {}, vaultCoins: {}, names: [], cats: [], ok: false });
+// Wallet + vault coins, merged per coin. Vault-sourced coins look exactly like wallet coins, so the vault is never
+// shown to either player — only the amounts are. Keep display and value going through this.
+const allCoins = (o) => { const m = { ...o.coins }; for (const [c, u] of Object.entries(o.vaultCoins ?? {})) m[c] = (m[c] ?? 0) + u; return m; };
 const nameOf = (u) => u.globalName ?? u.username;
 
 function offerUsd(store, market, o) {
   let usd = 0;
-  for (const [c, u] of Object.entries(o.coins)) usd += market.usd(c, u);
+  for (const [c, u] of Object.entries(allCoins(o))) usd += market.usd(c, u);
   for (const n of o.cats) usd += catByNum(store, n)?.price ?? 0;
   return usd;
 }
@@ -35,7 +39,7 @@ function offerUsd(store, market, o) {
 /** One player's box: their offer, its value, and whether they've confirmed. */
 function box(store, market, o) {
   const lines = [
-    ...Object.entries(o.coins).map(([c, u]) => fmtAmount(u, c)), // plain text: this sits inside a code box
+    ...Object.entries(allCoins(o)).map(([c, u]) => fmtAmount(u, c)), // plain text: this sits inside a code box (wallet + vault merged)
     ...o.names.map((n) => `@${n}`),
     ...o.cats.map((n) => { const c = catByNum(store, n); return `Cat #${catNo(n)}${c ? ` ${c.model}` : ''}`; }),
   ];
@@ -71,6 +75,7 @@ const windowRows = (off = false) => [
     new ButtonBuilder().setCustomId('tr_coins').setLabel('Add coins').setStyle(ButtonStyle.Secondary).setDisabled(off),
     new ButtonBuilder().setCustomId('tr_name').setLabel('Add username').setStyle(ButtonStyle.Secondary).setDisabled(off),
     new ButtonBuilder().setCustomId('tr_cat').setLabel('Add cat').setStyle(ButtonStyle.Secondary).setDisabled(off),
+    new ButtonBuilder().setCustomId('tr_vault').setLabel('Add vault coins').setStyle(ButtonStyle.Secondary).setDisabled(off),
     new ButtonBuilder().setCustomId('tr_clear').setLabel('Clear my box').setStyle(ButtonStyle.Secondary).setDisabled(off),
   ),
   new ActionRowBuilder().addComponents(
@@ -84,6 +89,7 @@ export function tradeProblem(store, t) {
   for (const [uid, o] of Object.entries(t.offers)) {
     const other = uid === t.a.id ? t.b.id : t.a.id;
     for (const [c, u] of Object.entries(o.coins)) if (store.get(uid, c) < u) return `<@${uid}> doesn't have ${coinAmount(u, c)} ${c} anymore.`;
+    for (const [c, u] of Object.entries(o.vaultCoins ?? {})) if (vaultHoldings(store, uid, c) < u) return `<@${uid}> doesn't have ${coinAmount(u, c)} ${c} anymore.`;
     for (const n of o.names) {
       if (names(store)[n]?.owner !== uid) return `<@${uid}> doesn't own **@${n}** anymore.`;
       if (listingOf(store, n)) return `**@${n}** is listed on \`${P}frag\`. Take it off first.`;
@@ -106,6 +112,11 @@ export function doTrade(store, market, t) {
     const to = uid === t.a.id ? t.b.id : t.a.id;
     for (const [c, u] of Object.entries(o.coins)) {
       store.take(uid, c, u);
+      store.add(to, c, u);
+      logActivity(store, { type: 'send', via: 'trade', user: uid, target: to, coin: c, amt: u, usd: market.usd(c, u) });
+    }
+    for (const [c, u] of Object.entries(o.vaultCoins ?? {})) { // coins offered from the vault: pulled from the giver's vault, delivered to the taker's wallet
+      takeFromVault(store, uid, c, u);
       store.add(to, c, u);
       logActivity(store, { type: 'send', via: 'trade', user: uid, target: to, coin: c, amt: u, usd: market.usd(c, u) });
     }
@@ -154,7 +165,7 @@ async function openWindow(ctx, msg, t) {
     if (i.customId === 'tr_confirm') {
       o.ok = !o.ok;
       if (!(t.offers[t.a.id].ok && t.offers[t.b.id].ok)) return i.update(render(o.ok ? `${nameOf(i.user)} confirmed.` : `${nameOf(i.user)} un-confirmed.`));
-      const bothEmpty = Object.values(t.offers).every((x) => !Object.keys(x.coins).length && !x.names.length && !x.cats.length);
+      const bothEmpty = Object.values(t.offers).every((x) => !Object.keys(x.coins).length && !Object.keys(x.vaultCoins ?? {}).length && !x.names.length && !x.cats.length);
       if (bothEmpty) { changed(); return i.update(render('Both boxes are empty. Add something first.')); }
       const problem = tradeProblem(store, t);
       if (problem) { changed(); return i.update(render(`⚠️ ${problem}`)); }
@@ -163,7 +174,7 @@ async function openWindow(ctx, msg, t) {
       col.stop('done');
       const summary = (uid, label) => {
         const x = t.offers[uid];
-        const parts = [...Object.entries(x.coins).map(([c, u]) => `${coinAmount(u, c)} ${c}`), ...x.names.map((n) => `@${n}`), ...x.cats.map((n) => `Cat #${catNo(n)}`)];
+        const parts = [...Object.entries(allCoins(x)).map(([c, u]) => `${coinAmount(u, c)} ${c}`), ...x.names.map((n) => `@${n}`), ...x.cats.map((n) => `Cat #${catNo(n)}`)];
         return `**${label}** gave ${parts.length ? parts.join(', ') : 'nothing'}`;
       };
       return i.update({
@@ -191,6 +202,27 @@ async function openWindow(ctx, msg, t) {
       changed();
       await sub.deferUpdate().catch(() => {});
       return refresh(`${nameOf(i.user)} added ${coinAmount(units, coin)} ${coin}.`);
+    }
+
+    if (i.customId === 'tr_vault') {
+      // Add coins from your own vault. The vault is never shown: the amount merges with your wallet coins in the box,
+      // and the shared note just says the coin and amount — no vault balance, no vault ID, nothing marking it as vault.
+      const modal = new ModalBuilder().setCustomId(`tr_vaultmodal_${i.id}`).setTitle('Add vault coins').addComponents(
+        new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('coin').setLabel('Coin (btc, eth, sol, usdt…)').setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(20)),
+        new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('amount').setLabel('Amount (0.5 · $100 · 2.5m · all)').setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(20)),
+      );
+      await i.showModal(modal);
+      const sub = await i.awaitModalSubmit({ time: 120_000, filter: (m) => m.customId === `tr_vaultmodal_${i.id}` }).catch(() => null);
+      if (!sub || finished) return;
+      const coin = resolveCoin(sub.fields.getTextInputValue('coin'));
+      if (!coin) return sub.reply({ content: `Unknown coin. Pick one of: ${Object.keys(COINS).join(', ')}.`, flags: MessageFlags.Ephemeral });
+      const have = vaultHoldings(store, me, coin) - (o.vaultCoins[coin] ?? 0);
+      const units = parseAmount(sub.fields.getTextInputValue('amount'), coin, have, market.prices[coin]);
+      if (!units || units > have) return sub.reply({ content: `You don't have that much ${coin} in your vault to add.`, flags: MessageFlags.Ephemeral });
+      o.vaultCoins[coin] = (o.vaultCoins[coin] ?? 0) + units;
+      changed();
+      await sub.deferUpdate().catch(() => {});
+      return refresh(`${nameOf(i.user)} added ${coinAmount(units, coin)} ${coin}.`); // no "vault" wording — stays hidden from both
     }
 
     if (i.customId === 'tr_name' || i.customId === 'tr_cat') {

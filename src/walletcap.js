@@ -6,10 +6,11 @@
 // when a wallet is actually over the cap.
 
 import { COINS } from './config.js';
-import { scale } from './util.js';
+import { scale, fmtUsdShort } from './util.js';
 
-export const WALLET_CAP_USD = 2_000_000_000;
-export const CAP_LABEL = '$2B';
+// Dec 14 (owner): the wallet holds at most $3.5B; anything over moves to the player's vault. (Was $2B, then no cap, then $10B.)
+export const WALLET_CAP_USD = 3500;
+export const CAP_LABEL = '$3.5B';
 
 const priceOf = (store, c) => store.data.prices?.[c] ?? COINS[c]?.price ?? 0;
 
@@ -37,8 +38,8 @@ export function enforceWalletCap(store, uid, client = null) {
     // No vault: nothing to move it into. Nudge them to make one (at most once every 6 hours).
     if (client && Date.now() - (u.capNudgeAt ?? 0) > NUDGE_EVERY_MS) {
       u.capNudgeAt = Date.now(); store.dirty = true;
-      const over = Math.round((total - WALLET_CAP_USD) / 1e6);
-      client.users?.fetch?.(uid).then((usr) => usr.send({ content: `\uD83D\uDCB0 Your wallet is over the **${CAP_LABEL}** cap (about **$${over}M** over). Coins above the cap can't stay in your wallet — make a **vault** with \`!vault\` and the extra will be stored there automatically (and earn vault interest).` })).catch(() => {});
+      const over = fmtUsdShort(total - WALLET_CAP_USD);
+      client.users?.fetch?.(uid).then((usr) => usr.send({ content: `\uD83D\uDCB0 Your wallet is over the **${CAP_LABEL}** cap (about **${over}** over). Coins above the cap can't stay in your wallet — make a **vault** with \`!vault\` and the extra will be stored there automatically (and earn vault interest).` })).catch(() => {});
     }
     return;
   }
@@ -67,7 +68,7 @@ export function enforceWalletCap(store, uid, client = null) {
   // Tell them their overflow was vaulted (at most once an hour).
   if (client && Date.now() - (u.capMovedAt ?? 0) > MOVED_EVERY_MS) {
     u.capMovedAt = Date.now(); store.dirty = true;
-    const moved = Math.round(overStart / 1e6);
-    client.users?.fetch?.(uid).then((usr) => usr.send({ content: `\uD83D\uDCB0 You're over the **${CAP_LABEL}** wallet cap. Your funds automatically go to your vault \`${vault.id}\` (about **$${moved}M** moved just now). Open it with \`!vault\` to see or use them.` })).catch(() => {});
+    const moved = fmtUsdShort(overStart);
+    client.users?.fetch?.(uid).then((usr) => usr.send({ content: `\uD83D\uDCB0 You're over the **${CAP_LABEL}** wallet cap. Your funds automatically go to your vault \`${vault.id}\` (about **${moved}** moved just now). Open it with \`!vault\` to see or use them.` })).catch(() => {});
   }
 }

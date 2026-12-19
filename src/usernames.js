@@ -97,6 +97,10 @@ const NAME_RESETS = [
     remove: ['flash', 'tight', 'pass', 'pick', 'eye', 'hah', 'icl', 'idc', 'idk', 'ily', 'imy', 'lmk', 'dom', 'uno', 'dui', 'ego', '000', '911'] },
   { id: 'name-reset-2026-12-10c', uid: '384053772424445953',
     keep: ['ritual', 'cutie', 'truth', 'home', 'day', 'space', 'sun', 'lock', 'face', 'first', 'name', 'stone', 'hard', 'ran', 'away', 'bag', 'bed', 'snow', 'soft', 'few', 'early', 'hand', 'bone', 'join', 'come', 'one', 'jesus', 'pretty', 'air', 'heat', 'burn', 'smart', 'revenge', 'head', 'lion', 'light', 'cap', 'hit', 'eat', 'fat', 'hello', 'cream', 'white', 'clan', 'and', 'father', 'use', 'wife', 'goddess', 'flame'] },
+  { id: 'name-reset-922191199060779059-2026-12-18', uid: '922191199060779059',
+    keep: ['loser', 'peep', 'far', 'zein', 'same', 'blame', 'retard', 'ok6'] },
+  { id: 'name-reset-1565592245837631488-2026-12-18', uid: '1565592245837631488',
+    keep: ['wet', 'nut', 'see', 'run', 'baby', 'ass', 'win', 'stable'] },
 ];
 export function resetNamesOnce(store) {
   const done = (store.data.nameResets ??= []);
@@ -347,7 +351,7 @@ export function listEmbed(store, target, page = 0) {
     user: target,
     title: 'Usernames',
     thumbnail: iconImage('pencil'),
-    color: COLORS.info,
+    color: 0x010101, // Dec 14 (owner): black, like the wallet and vault
     description: mine.length
       ? [
         `### ${eq ? `@${eq}` : 'No username equipped'}${badgeFor(target.id)}`,

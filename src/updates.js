@@ -11,6 +11,27 @@ import { visible } from './release.js';
 // version · date 'YYYY-MM-DD' · title · added / changed / fixed: short player-facing lines
 export const UPDATES = [
   {
+    version: '0.31',
+    date: '2026-12-19',
+    title: 'Realistic economy, heists, hits, watches & more',
+    added: [
+      '🪙 **Meme coins:** **SHIB, PEPE, BONK, WIF, FLOKI** and **POPCAT** join the real coins — hold, swap, send and trade them like any other.',
+      '💵 **Money laundering:** money from crimes (callers, hackers, rats) now comes in **dirty**. Clean it by **swapping** it into other coins a few times. Random **audit sweeps** can seize a slice of any dirty money you\'re sitting on.',
+      '🏦 **`!heist`:** rally a crew for a bank heist. Everyone antes in, the crew shares one roll, and a **bigger crew means better odds**. Pull it off and the payout is split.',
+      '🔪 **`!hit`:** put an **anonymous** bounty on a player (`!hit @player <amount>`). Only the new **Assassin** job can see the board and collect — they call the target and get them to deposit.',
+      '🕵️ **Assassin** job: see the hit board and collect bounties.',
+      '⌚ **Swiss Watches** are now in the item shop: **18 designs** from **$95** to **$750**, plus Mythic watches — they work just like cats, Ribits, Dolls and Dogs.',
+      '🎲 **2v2 dice duels:** team up with `!dice @teammate @opp1 @opp2 <coin> <amount>` for 2‑on‑2 duels.',
+      '🏷️ **`!cat badge <number>`:** set one of your **Mythic** cats as your badge — its picture shows on your wallet (`!bal`) instead of your avatar. One at a time; `!cat badge off` removes it.',
+    ],
+    changed: [
+      '💲 **Realistic prices:** the whole economy was rescaled to real dollar amounts. **Jobs** pay **$27–$100/hour**, **packs** are **$2–$250**, **shop** collectibles **$60–$5,000** (Mythics $1,000–$5,000), **daily** is **$50–$500**, and coin prices are the real market prices. Balances were reset to a fresh start so everything lines up.',
+      '🏆 **Rank rewards rescaled** to match: season payouts run from **$1** (Bronze 3) up to **$60,000** (Celestial). Everyone\'s rank progress was reset for the fresh season.',
+      '🎨 **New Scared Cat artwork:** every Scared Cat design got a fresh look.',
+      '💎 **Nitro** still shows in packs but can **no longer be won**.',
+    ],
+  },
+  {
     version: '0.30',
     date: '2026-12-11',
     title: 'Vaults, jobs & 100× packs',

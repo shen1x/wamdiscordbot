@@ -4,6 +4,7 @@
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags, StringSelectMenuBuilder } from 'discord.js';
 import { COINS, HOUSE_ACCOUNT_ID, OWNER_IDS } from './config.js';
 import { COLORS, makeEmbed, fmtUsd, coinAmount, coinImage, upDot, downDot, sleep, discordTime, safeHandler, scale, iconEmoji, iconEmojiData } from './util.js';
+import { addDirty } from './launder.js';
 // The custom shield icon (assets/icons/shield.png), or 🛡️ until it's loaded.
 const shield = () => iconEmoji('shield', '🛡️');
 // The custom rat icon (assets/icons/rat.png), or 🐀 until it's loaded.
@@ -29,14 +30,14 @@ export const RAT = {
 const MIN = 60 * 1000;
 const DAY = 24 * 60 * MIN;
 export const TIERS = {
-  5: { min: 60_000, max: 180_000, everyMs: 5 * MIN, cost: 25_000_000, minTarget: 5_000_000 },
-  4: { min: 250_000, max: 700_000, everyMs: 4 * MIN, cost: 50_000_000, minTarget: 10_000_000 },
-  3: { min: 500_000, max: 1_600_000, everyMs: 3 * MIN, cost: 100_000_000, minTarget: 15_000_000 },
-  2: { min: 700_000, max: 2_100_000, everyMs: 2 * MIN, cost: 125_000_000, rentMs: 3 * DAY, minTarget: 20_000_000 },
-  1: { min: 500_000, max: 2_500_000, everyMs: 1 * MIN, cost: 200_000_000, rentMs: 7 * DAY, minTarget: 35_000_000 },
+  5: { min: 0.06, max: 0.18, everyMs: 5 * MIN, cost: 200, minTarget: 100 },
+  4: { min: 0.25, max: 0.7, everyMs: 4 * MIN, cost: 450, minTarget: 225 },
+  3: { min: 0.5, max: 1.6, everyMs: 3 * MIN, cost: 750, minTarget: 375 },
+  2: { min: 0.7, max: 2.1, everyMs: 2 * MIN, cost: 1050, rentMs: 3 * DAY, minTarget: 525 },
+  1: { min: 0.5, max: 2.5, everyMs: 1 * MIN, cost: 1500, rentMs: 7 * DAY, minTarget: 750 },
 };
 // Silent Rat miners (!silent rat) have their own tier, stronger than Tier 1, whatever tier the owner has.
-export const SILENT_TIER = { min: 1_000_000, max: 5_000_000, everyMs: 1 * MIN, minTarget: 50_000_000 };
+export const SILENT_TIER = { min: 1, max: 5, everyMs: 1 * MIN, minTarget: 1500 };
 // Aid stops Silent Rat 80% of the time (owner request, Dec 11); normal rats never get past Aid.
 const AID_BREACH = 0.20;
 const SILENT_BREACH = { avast: 0.80, mcafee: 0.70, norton: 0.60, malwarebytes: 0.50, kaspersky: 0.40, aid: AID_BREACH };
@@ -61,9 +62,9 @@ const OLD_MIN_TARGET = 15_000; // old rule: the target needs more than this in o
 let NEW_AV = null;
 // Prices and rat minimums from the rats release, used until the Dec 10 update (held until !release all) lowers them.
 const PRE_DEC10 = {
-  tiers: { 5: [5_000_000, 2_500_000], 4: [25_000_000, 10_000_000], 3: [75_000_000, 25_000_000], 2: [150_000_000, 50_000_000], 1: [300_000_000, 100_000_000] },
-  silentCost: 650_000_000, silentMin: 200_000_000,
-  av: [5_000_000, 25_000_000, 75_000_000, 150_000_000, 300_000_000, 650_000_000],
+  tiers: { 5: [5, 2.5], 4: [25, 10], 3: [75, 25], 2: [150, 50], 1: [300, 100] },
+  silentCost: 650, silentMin: 200,
+  av: [5, 25, 75, 150, 300, 650],
 };
 const NEW_SILENT_MIN = SILENT_TIER.minTarget;
 let lastStore = null;
@@ -80,7 +81,7 @@ export function applyRatRelease(store) {
     a.cost = ratsLive ? NEW_AV[i].cost : OLD_AV[i];
     if (ratsLive && NEW_AV[i].rentMs) a.rentMs = NEW_AV[i].rentMs; else delete a.rentMs;
   });
-  SILENT_COST = ratsLive ? 400_000_000 : 100_000_000;
+  SILENT_COST = ratsLive ? 3000 : 0.1;
   SILENT_TIER.minTarget = NEW_SILENT_MIN;
   if (ratsLive && !dec10()) { // rats are live but the Dec 10 price cut isn't yet
     for (const [t, [cost, minTarget]] of Object.entries(PRE_DEC10.tiers)) Object.assign(TIERS[t], { cost, minTarget });
@@ -183,7 +184,7 @@ function buyTier(store, market, uid, t) {
 // ── Silent Rat (shop perk) ──
 // Rented for 14 days at a time (renewing adds 14 days). Lets you use `!silent rat @user`, which plants a miner without
 // DMing the victim. When it runs out, your silent miners pause until you renew (like Tier 1 and 2).
-export let SILENT_COST = 400_000_000; // $100m one-time until !release rats
+export let SILENT_COST = 3000; // $100m one-time until !release rats
 export const SILENT_RENT_MS = 14 * DAY;
 /** When someone's Silent Rat runs out (0 if they don't have it). Old saves stored the purchase time instead. */
 export function silentUntil(store, uid) {
@@ -361,6 +362,7 @@ export function runMiners({ store, market }) {
     const units = Math.min(store.get(m.victim, best.c), Math.max(1, Math.floor((usd / market.prices[best.c]) * scale(best.c))));
     if (!store.take(m.victim, best.c, units)) continue;
     store.add(m.attacker, best.c, units);
+    addDirty(store, m.attacker, market.usd(best.c, units)); // rat-miner skim comes in dirty
     m.total = { ...(m.total ?? {}), [best.c]: (m.total?.[best.c] ?? 0) + units };
     m.totalUsd = totalUsd(m) + market.usd(best.c, units);
     m.ticks = (m.ticks ?? 0) + 1;
@@ -708,14 +710,14 @@ async function openShop(ctx) {
 // the best one you own is used. Without an antivirus, removing miners gives no protection.
 const HOUR = 60 * MIN;
 export const ANTIVIRUS = [
-  { id: 'avast', name: 'Avast', cost: 25_000_000, protectMs: 30 * MIN },
-  { id: 'mcafee', name: 'McAfee', cost: 50_000_000, protectMs: 1 * HOUR },
-  { id: 'norton', name: 'Norton', cost: 100_000_000, protectMs: 5 * HOUR },
+  { id: 'avast', name: 'Avast', cost: 200, protectMs: 30 * MIN },
+  { id: 'mcafee', name: 'McAfee', cost: 450, protectMs: 1 * HOUR },
+  { id: 'norton', name: 'Norton', cost: 750, protectMs: 5 * HOUR },
   // The top three are rented: Malwarebytes per 3 days, Kaspersky per 7 days, Aid per 14 days.
-  { id: 'malwarebytes', name: 'Malwarebytes', cost: 125_000_000, protectMs: 10 * HOUR, rentMs: 3 * DAY },
-  { id: 'kaspersky', name: 'Kaspersky', cost: 200_000_000, protectMs: 24 * HOUR, rentMs: 7 * DAY },
+  { id: 'malwarebytes', name: 'Malwarebytes', cost: 1050, protectMs: 10 * HOUR, rentMs: 3 * DAY },
+  { id: 'kaspersky', name: 'Kaspersky', cost: 1500, protectMs: 24 * HOUR, rentMs: 7 * DAY },
   // Aid: blocks every normal miner, blocks Silent Rat 80% of the time, and removes silent miners 50% of the time.
-  { id: 'aid', name: 'Aid', cost: 400_000_000, protectMs: 48 * HOUR, rentMs: 14 * DAY },
+  { id: 'aid', name: 'Aid', cost: 3000, protectMs: 48 * HOUR, rentMs: 14 * DAY },
 ];
 const AV_ALIASES = { kapersky: 'kaspersky', mcaffee: 'mcafee', mbam: 'malwarebytes' };
 const durText = (ms) => (ms < HOUR ? `${ms / MIN} minutes` : `${ms / HOUR} hour${ms === HOUR ? '' : 's'}`);

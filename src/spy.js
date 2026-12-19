@@ -11,7 +11,7 @@ import { COINS, PREFIX as P } from './config.js';
 import { COLORS, makeEmbed, fmtUsd, coinAmount, resolveCoin, scale, safeHandler, iconImage } from './util.js';
 import { charge, walletUsd } from './usernames.js';
 
-export const SPY = { costUsd: 5_000_000 };
+export const SPY = { costUsd: 5 };
 
 export const hasSpy = (store, uid) => !!store.peek(uid)?.spy;
 

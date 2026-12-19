@@ -13,10 +13,11 @@ import { ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags, ModalBuilde
 import { PREFIX as P } from './config.js';
 import { COLORS, makeEmbed, fmtUsd, scale, discordTime } from './util.js';
 import { charge, walletUsd , spendableUsd } from './usernames.js';
+import { addDirty } from './launder.js';
 import { randomVaultPassword } from './vault.js';
 import { jailProblem } from './police.js';
 
-export const HACK = { buyCost: 750_000_000 }; // no buy cooldown
+export const HACK = { buyCost: 750, noRepeat: 10 }; // no buy cooldown; can't re-buy the same vault within the last 10 buys
 const PURPLE = 0x7a1fa2;
 
 const isHacker = (store, uid) => store.peek?.(uid)?.job?.id === 'hacker';
@@ -35,7 +36,7 @@ function tellBankersCompromised(client, store, vaultId, ownerId) {
 }
 const dm = (client, uid, payload) => client.users.fetch(uid).then((u) => u.send({ allowedMentions: { parse: [] }, ...payload })).catch(() => null);
 const answer = (i, content) => (i.replied || i.deferred ? i.followUp.bind(i) : i.reply.bind(i))({ content, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } }).catch(() => {});
-function payUsd(store, market, uid, usd) { const units = Math.round((usd / (market.prices.USDT || 1)) * scale('USDT')); if (units > 0) store.add(uid, 'USDT', units); }
+function payUsd(store, market, uid, usd) { const units = Math.round((usd / (market.prices.USDT || 1)) * scale('USDT')); if (units > 0) store.add(uid, 'USDT', units); addDirty(store, uid, usd); } // hacker sale proceeds come in dirty
 function money(text) { const m = String(text ?? '').trim().toLowerCase().replace(/[,$\s]/g, '').match(/^(\d+\.?\d*|\.\d+)(k|m|b|t)?$/); return m ? Math.round(Number(m[1]) * ({ k: 1e3, m: 1e6, b: 1e9, t: 1e12 }[m[2]] ?? 1) * 100) / 100 : null; }
 
 function deskEmbed(store, uid, note = null) {
@@ -141,7 +142,8 @@ export async function handleHackButton(i, store, market) {
 
   if (action === 'buy') {
     if (spendableUsd(store, market, who.id) < HACK.buyCost - 0.005) return answer(i, `⚠️ Buying a password costs ${fmtUsd(HACK.buyCost)} and you have ${fmtUsd(spendableUsd(store, market, who.id))} (wallet + vault).`), true;
-    const hit = randomVaultPassword(store, who.id, market);
+    const recent = new Set(pwsOf(store, who.id).slice(-HACK.noRepeat).map((p) => p.id)); // vaults bought in the last 10 buys
+    const hit = randomVaultPassword(store, who.id, market, recent);
     if (!hit) return answer(i, '⚠️ No vault passwords are available right now.'), true;
     if (!charge(store, market, who.id, HACK.buyCost)) return answer(i, "⚠️ Couldn't take the payment."), true;
     pwsOf(store, who.id).push({ id: hit.id, owner: hit.owner, password: hit.password, boughtAt: Date.now(), sold: null });

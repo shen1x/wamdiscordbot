@@ -14,6 +14,7 @@ import { openSwap } from './swap.js';
 import { recordBet, historyCommand, netCommand, lifetime } from './history.js';
 import { startDuel, looksLikeDuel, rollCommand, startCoinflipDuel, startBlackjackDuel } from './duel.js';
 import { originals } from './originals.js';
+import { networkCommand } from './network.js';
 import { logActivity, scanCommand } from './activity.js';
 import { openWallet, openPrivateWallet, transfer, sentEmbed, dmReceived, confirmSendEmbed, confirmSendRow } from './wallet.js';
 import { coinflipEverything } from './allin.js';
@@ -27,6 +28,8 @@ import { rewardsCommand } from './rewardpause.js';
 import { loanCommand, loansCommand } from './loans.js';
 import { callCommand } from './callers.js';
 import { hackCommand, dataCommand } from './hacker.js';
+import { heistCommand } from './heist.js';
+import { hitCommand } from './hit.js';
 import { policeCommand } from './police.js';
 import { stocksCommand, portfolioCommand } from './stocks.js';
 import { sportsCommand, myBetsCommand } from './sports.js';
@@ -35,6 +38,7 @@ import { makeDisableCommands } from './disable.js';
 import { blackteaCommand } from './blacktea.js';
 import { leaderboardCommand , showCommand } from './leaderboard.js';
 import { connect4Command } from './connect4.js';
+import { tictactoeCommand } from './tictactoe.js';
 import { b4bCommand } from './b4b.js';
 import { usernameCommand, equippedName } from './usernames.js';
 import { fragCommand } from './frag.js';
@@ -53,10 +57,12 @@ import { lotteryCommand } from './lottery.js';
 import { verifyCommand, unverifyCommand, badgeAuthor } from './verify.js';
 import { starCommand, unstarCommand } from './star.js';
 import { supporterCommand, unsupporterCommand } from './supporter.js';
+import { bugHunterCommand, unBugHunterCommand } from './bughunter.js';
+import { dropNameCommand } from './dropname.js';
 import { qsCommand } from './qs.js';
 import { chatCommand, CHAT } from './chat.js';
 import { giftCommand, giftsToggleCommand } from './gift.js';
-import { shopCommand, catsCommand } from './cats.js';
+import { shopCommand, catsCommand, badgeCatImage } from './cats.js';
 import { packsCommand } from './packs.js';
 import { dec10 } from './live.js';
 import { useDailyBoost } from './boosts.js';
@@ -173,13 +179,15 @@ const stalk = {
     const canSeeVault = OWNER_IDS.has(ctx.user.id) || viewerJob === 'banker' || viewerJob === 'caller';
     const vb = canSeeVault ? vaultBalanceOf(ctx.store, ctx.market, target.id) : null;
     const vaultLine = vb ? `\n\n🏦 **Vault:** ${fmtUsd(vb.usd)}${vb.count ? ` · ${vb.count} vault${vb.count === 1 ? '' : 's'}${vb.frozen ? ` · ${vb.frozen} frozen` : ''}` : ' · none'}\n-# Only ${viewerJob === 'caller' ? 'callers' : 'bankers'} and owners see this.` : '';
+    const badgePng = badgeCatImage(ctx.store, target.id); // an equipped Mythic cat shows as the wallet picture
     return show({
       embeds: [makeEmbed({
         user: target, title: 'Balance', color: holdings[0] ? COINS[holdings[0].c].color : COLORS.info,
-        thumbnail: target.displayAvatarURL?.({ size: 256 }),
+        thumbnail: badgePng ? 'attachment://badge.png' : target.displayAvatarURL?.({ size: 256 }),
         description: `### ${fmtUsd(total)}\n${target}${equippedName(ctx.store, target.id) ? ` · **@${equippedName(ctx.store, target.id)}**` : ''} · ${holdings.length} coin${holdings.length === 1 ? '' : 's'}\n\n${lines.join('\n') || '*Their wallet is empty.*'}${vaultLine}`,
         footer: spied ? '🕵️ Spy · this wallet is hidden from everyone else' : undefined,
       })],
+      ...(badgePng ? { files: [new AttachmentBuilder(badgePng, { name: 'badge.png' })] } : {}),
       allowedMentions: { parse: [] },
     });
   },
@@ -203,7 +211,7 @@ const spy = {
 
 // !daily before / after the Dec 10 update (held until !release all): $10k–$50k twice a day → $5M–$50M once a day.
 const dailyCfg = () => (dec10()
-  ? { min: DAILY_MIN_USD, max: DAILY_MAX_USD, cooldown: DAILY_COOLDOWN_MS, perDay: 'once a day', newLook: true }
+  ? { min: 50, max: 500, cooldown: DAILY_COOLDOWN_MS, perDay: 'once a day', newLook: true }
   : { min: 10_000, max: 50_000, cooldown: 12 * 60 * 60 * 1000, perDay: 'twice a day', newLook: false });
 
 /** The !daily streak: "🔥 3-day streak · +20%", a bar of the days to max, and what the next day gives. */
@@ -968,7 +976,7 @@ const help = {
   },
 };
 
-export const commands = [help, updatesCommand, banCommand, unbanCommand, releaseCommand, dmTestCommand, fxCommand, stocksCommand, portfolioCommand, verifyCommand, unverifyCommand, starCommand, unstarCommand, supporterCommand, unsupporterCommand, tradeCommand, balance, stalk, daily, vcCommand, chatCommand, notifyCommand, giftCommand, giftsToggleCommand, shopCommand, catsCommand, packsCommand, qsCommand, prices, swap, clean, send, vaultCommand, vaultListCommand, loanCommand, loansCommand, callCommand, policeCommand, hackCommand, dataCommand, jobsCommand, jobCountCommand, fireCommand, usernameCommand, fragCommand, hideCommand, spy, historyCommand, netCommand, leaderboardCommand, showCommand, scanCommand, ratCommand, malwareCommand, coinflip, dice, rollCommand, slots, lotteryCommand, roulette, blackjack, blackteaCommand, ...originals, connect4Command, b4bCommand, rankCommand, ranksCommand, progressCommand, statsCommand, sportsCommand, myBetsCommand, addCoins, serversCommand, clearDmsCommand, wipeCommand, restoreCommand, rewardsCommand, silentCommand];
+export const commands = [help, updatesCommand, banCommand, unbanCommand, releaseCommand, dmTestCommand, fxCommand, stocksCommand, portfolioCommand, verifyCommand, unverifyCommand, starCommand, unstarCommand, supporterCommand, unsupporterCommand, bugHunterCommand, unBugHunterCommand, tradeCommand, balance, stalk, daily, vcCommand, chatCommand, notifyCommand, giftCommand, giftsToggleCommand, shopCommand, catsCommand, packsCommand, qsCommand, prices, swap, clean, send, vaultCommand, vaultListCommand, loanCommand, loansCommand, callCommand, policeCommand, hackCommand, dataCommand, heistCommand, hitCommand, jobsCommand, jobCountCommand, fireCommand, usernameCommand, dropNameCommand, fragCommand, hideCommand, spy, historyCommand, netCommand, leaderboardCommand, showCommand, scanCommand, ratCommand, malwareCommand, coinflip, dice, rollCommand, slots, lotteryCommand, roulette, blackjack, blackteaCommand, ...originals, networkCommand, connect4Command, tictactoeCommand, b4bCommand, rankCommand, ranksCommand, progressCommand, statsCommand, sportsCommand, myBetsCommand, addCoins, serversCommand, clearDmsCommand, wipeCommand, restoreCommand, rewardsCommand, silentCommand];
 
 export const lookup = new Map();
 for (const c of commands) for (const n of [c.name, ...c.aliases]) lookup.set(n, c);

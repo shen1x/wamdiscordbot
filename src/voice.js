@@ -13,7 +13,7 @@ import { vcBoost, vcBoostTag } from './boosts.js';
 import { COLORS, makeEmbed, fmtUsd, coinAmountSigned, coinImage, discordTime, randInt, scale, bar, badgeFor } from './util.js';
 
 export const VC = {
-  rewardUsd: 625_000,       // paid every full hour in voice (x the streak); a full 9-hour streak pays $375M
+  rewardUsd: 0.625,       // paid every full hour in voice (x the streak); a full 9-hour streak pays $375M
   hourMs: 60 * 60 * 1000,
   tickMs: 60 * 1000,        // how often voice channels are checked
 };

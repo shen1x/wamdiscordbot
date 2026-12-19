@@ -15,7 +15,7 @@ let cached = null;
 /** Forget the cached picture (when the ranks change). */
 export const clearRanksChart = () => { cached = null; };
 
-const short = (usd) => (usd >= 1e9 ? `$${+(usd / 1e9).toFixed(2)}B` : usd >= 1e6 ? `$${+(usd / 1e6).toFixed(1)}m` : `$${Math.round(usd / 1000)}k`);
+const short = (usd) => (usd >= 1e9 ? `$${+(usd / 1e9).toFixed(2)}B` : usd >= 1e6 ? `$${+(usd / 1e6).toFixed(1)}m` : usd >= 1e3 ? `$${Math.round(usd / 1000)}k` : `$${+(+usd).toFixed(2)}`);
 
 async function icon(name) {
   const file = path.join(ICONS, `rank_${name.toLowerCase().replace(/\s+/g, '')}.png`);

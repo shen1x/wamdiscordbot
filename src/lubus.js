@@ -11,7 +11,7 @@ export const LUBU_MODELS = [
   'Tidal Lubu', 'Rainbow Lubu', 'DJ Lubu', 'Drip Lubu', 'Aviator Lubu', 'Gamer Lubu', 'Toxic Lubu', 'Silver Lubu',
   'Holo Lubu', 'Lava Lubu', 'Mystic Lubu', 'Amethyst Lubu', 'Unicorn Lubu', 'Blue Flame Lubu', 'Devil Lubu', 'Angel Lubu',
 ];
-export const LUBU_MIN = 95_000_000, LUBU_MAX = 750_000_000;
+export const LUBU_MIN = 95, LUBU_MAX = 750;
 // Mythic Lubus: 10 one-of-one designs, ranked least → most cool, $1B → $5B like the other mythics, with the grey
 // backdrop and glowing mythic frame. Numbered #L10 (least cool, Astro) to #L1 (coolest, Black Hole).
 export const MYTHIC_LUBUS = [

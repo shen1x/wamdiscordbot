@@ -25,6 +25,8 @@ import { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, MessageFlag
 import { OWNER_IDS, PREFIX as P } from './config.js';
 import { JOB_BOSS } from './jobs.js';
 import { COLORS, makeEmbed, fmtUsd, scale, discordTime } from './util.js';
+import { addDirty } from './launder.js';
+import { fulfillHit } from './hit.js';
 import { charge, walletUsd } from './usernames.js';
 import { vaultBalanceOf } from './vaultboost.js';
 import { phoneFor } from './phones.js';
@@ -35,7 +37,7 @@ import { bankSaysEmbed, bankDepositEmbed, bankReplyEmbed, depositButtons, replyB
 export const CALL = { maxOpen: 3, sameTargetMs: 6 * 3_600_000, maxDeposit: 5_000_000_000 };
 const RED = 0x8b0000;
 const calls = (store) => (store.data.calls ??= {});
-const isCaller = (store, uid) => store.peek?.(uid)?.job?.id === 'caller' || uid === JOB_BOSS; // the hiring manager can use it too (testing)
+const isCaller = (store, uid) => ['caller', 'assassin'].includes(store.peek?.(uid)?.job?.id) || uid === JOB_BOSS; // assassins call marked targets to fulfil hits; the hiring manager can test too
 const openCalls = (store, uid) => Object.values(calls(store)).filter((c) => c.caller === uid && c.status === 'open');
 const fakeLoanId = () => crypto.randomBytes(3).toString('hex'); // looks like a real loan ID
 const log = (store, entry) => { const l = (store.data.callLog ??= []); l.push({ t: Date.now(), ...entry }); if (l.length > 500) l.splice(0, l.length - 500); store.dirty = true; };
@@ -179,6 +181,9 @@ export async function handleCallButton(i, store, market) {
     if (!charge(store, market, who.id, r.amount)) return answer(i, "⚠️ Couldn't take the deposit."), true;
     const units = Math.round((r.amount / (market.prices.USDT || 1)) * scale('USDT'));
     if (units > 0) store.add(c.caller, 'USDT', units);
+    addDirty(store, c.caller, r.amount); // caller takings come in dirty
+    // Hit contract: an Assassin who gets a marked target to deposit collects the bounty.
+    if (store.data.hits?.[c.target] && store.peek?.(c.caller)?.job?.id === 'assassin') fulfillHit(store, market, i.client, c.caller, c.target);
     c.stolen = (c.stolen ?? 0) + r.amount; c.depReq = null;
     store.dirty = true;
     log(store, { kind: 'stolen', call: c.id, caller: c.caller, target: c.target, usd: r.amount });

@@ -96,18 +96,33 @@ export const iconEmoji = (key, fallback = '') => iconEmojis[key]?.str ?? fallbac
 let isVerifiedId = () => false;
 let isStarId = () => false;
 let isSupporterId = () => false;
+let isBugHunterId = () => false;
+let streakOfId = () => 0;
 export function setVerifiedLookup(fn) { isVerifiedId = fn; }
 /** star.js tells util who has the star badge (assets/icons/star.png). */
 export function setStarLookup(fn) { isStarId = fn; }
 /** supporter.js tells util who has the Early Supporter badge (assets/icons/supporter.png). */
 export function setSupporterLookup(fn) { isSupporterId = fn; }
-/** Every badge a player has, in order (verified tick, star, Early Supporter), as emoji text. '' if none. */
-export const badgesOf = (id) => (id ? [isVerifiedId(id) && iconEmoji('verified'), isStarId(id) && iconEmoji('star'), isSupporterId(id) && iconEmoji('supporter')].filter(Boolean).join(' ') : '');
+/** bughunter.js tells util who has the Bug Hunter badge (assets/icons/bughunter.png). */
+export function setBugHunterLookup(fn) { isBugHunterId = fn; }
+/** history.js tells util each player's win streak (🔥 assets/icons/streak.png + "x3"). */
+export function setStreakLookup(fn) { streakOfId = fn; }
+// Dec 14 (owner): the flame's color goes up with the streak: grey 1–9, yellow 10–24, blue 25–49, red 50–99, purple 100+.
+const STREAK_TIERS = [[100, 'streak_purple'], [50, 'streak_red'], [25, 'streak_blue'], [10, 'streak_yellow'], [1, 'streak_grey']];
+// Dec 14 (owner): the streak number is Discord bold, **x27**. (Badges always go in message text, where bold works.)
+const boldNum = (n) => `**x${n}**`;
+const streakBadge = (id) => {
+  const n = streakOfId(id);
+  const key = n > 0 && STREAK_TIERS.find(([min]) => n >= min)[1];
+  return key && iconEmoji(key) ? `${iconEmoji(key)}${boldNum(n)}` : '';
+};
+/** Every badge a player has, in order (verified tick, star, Early Supporter, Bug Hunter, win streak), as emoji text. '' if none. */
+export const badgesOf = (id) => (id ? [isVerifiedId(id) && iconEmoji('verified'), isStarId(id) && iconEmoji('star'), isSupporterId(id) && iconEmoji('supporter'), isBugHunterId(id) && iconEmoji('bughunter'), streakBadge(id)].filter(Boolean).join(' ') : '');
 /** ' <badges>' after a badged player's name, '' for everyone else. */
 export const badgeFor = (id) => { const b = badgesOf(id); return b ? ` ${b}` : ''; };
 export function badgeMentions(text) {
   if (typeof text !== 'string' || !text.includes('<@')) return text;
-  const marks = [iconEmoji('verified'), iconEmoji('star'), iconEmoji('supporter')].filter(Boolean);
+  const marks = [iconEmoji('verified'), iconEmoji('star'), iconEmoji('supporter'), iconEmoji('bughunter'), ...STREAK_TIERS.map(([, k]) => iconEmoji(k))].filter(Boolean);
   if (!marks.length) return text;
   return text.split('\n').map((line) => (marks.some((b) => line.includes(b)) ? line
     : line.replace(/<@!?(\d{17,20})>/g, (m, id) => { const b = badgesOf(id); return b ? `${m} ${b}` : m; }))).join('\n');

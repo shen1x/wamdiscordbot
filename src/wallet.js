@@ -130,7 +130,8 @@ export async function openWallet(ctx, startCoin = null) {
         return `${coinEmoji(c)} **${c}** · ${fmtUsd(market.usd(c, bal(c)))} · \`${fmtAmount(bal(c), c).replace(` ${c}`, '')}\` · ${ch >= 0 ? upDot() : downDot()} ${fmtPct(ch)}`;
       });
       return makeEmbed({
-        user, title: 'Wallet', color: held[0] ? COINS[held[0]].color : COLORS.info, thumbnail: iconImage('wallet'),
+        user, title: 'Wallet', color: 0x010101, // Dec 14 (owner): black, like the vault (was the top coin's color)
+        thumbnail: iconImage('wallet'),
         description: `### ${fmtUsd(total())}\nTotal balance · ${held.length} coin${held.length === 1 ? '' : 's'}\n\n${lines.join('\n') || `Empty. Claim free coins with \`!daily\`.`}`,
       });
     }
@@ -138,7 +139,7 @@ export async function openWallet(ctx, startCoin = null) {
     const ch = market.change(c, '24h');
     const activity = coinActivity(store, uid, c);
     return makeEmbed({
-      user, title: `${COINS[c].name} · Wallet ${fmtUsd(total())}`, color: COINS[c].color, thumbnail: coinImage(c),
+      user, title: `${COINS[c].name} · Wallet ${fmtUsd(total())}`, color: 0x010101, thumbnail: coinImage(c),
       description: [
         `## ${coinEmoji(c)} ${fmtAmount(bal(c), c)}`,
         `### ${fmtUsd(market.usd(c, bal(c)))}`,
@@ -271,7 +272,7 @@ export async function openWallet(ctx, startCoin = null) {
 export async function openPrivateWallet(ctx, startCoin = null) {
   const { user } = ctx;
   const launcher = await ctx.reply({
-    embeds: [makeEmbed({ user, color: COLORS.info, thumbnail: iconImage('hidden'), description: 'Your wallet is hidden. Tap **Open wallet** to see it. Only you will see it.' })],
+    embeds: [makeEmbed({ user, color: 0x010101, thumbnail: iconImage('hidden'), description: 'Your wallet is hidden. Tap **Open wallet** to see it. Only you will see it.' })],
     components: [new ActionRowBuilder().addComponents(
       new ButtonBuilder().setCustomId('w_open').setLabel('Open wallet').setEmoji(iconEmojiData('hidden') ?? '🔒').setStyle(ButtonStyle.Primary),
     )],

@@ -1,4 +1,4 @@
-// Early Supporter badge: owners give a player the orange Early Supporter badge with !supporter @user. Like the
+// Early Supporter badge: owners give a player the blue Early Supporter badge with !supporter @user. Like the
 // verified tick and the star, it shows after the player's name in their wallet (!bal) and after their @mention in
 // the bot's cards. The picture is assets/icons/supporter.png (uploaded as an emoji on start).
 // Saved in data.json as store.data.supporters.
@@ -8,7 +8,7 @@ import { COLORS, makeEmbed, iconEmoji, setSupporterLookup } from './util.js';
 export const isSupporter = (store, id) => Boolean(store.data.supporters?.[id]);
 /** Call once at startup, so every card can put the badge after Early Supporters' names. */
 export function initSupporters(store) { setSupporterLookup((id) => isSupporter(store, id)); }
-const badge = () => iconEmoji('supporter', '🧡');
+const badge = () => iconEmoji('supporter', '💙');
 const target = (ctx) => ctx.args.find((a) => /^(<@!?\d{17,20}>|\d{17,20})$/.test(a))?.match(/\d{17,20}/)[0];
 
 export const supporterCommand = {
@@ -20,7 +20,7 @@ export const supporterCommand = {
     const list = ctx.store.data.supporters ?? {};
     if (ctx.args[0]?.toLowerCase() === 'list') {
       const ids = Object.keys(list);
-      return ctx.reply({ embeds: [makeEmbed({ user: ctx.user, title: `${badge()} Early Supporters`, color: COLORS.gold, description: ids.length ? ids.map((id) => `<@${id}>`).join('\n') : 'Nobody is an Early Supporter yet.' })], allowedMentions: { parse: [] } });
+      return ctx.reply({ embeds: [makeEmbed({ user: ctx.user, title: `${badge()} Early Supporters`, color: COLORS.info, description: ids.length ? ids.map((id) => `<@${id}>`).join('\n') : 'Nobody is an Early Supporter yet.' })], allowedMentions: { parse: [] } });
     }
     const id = target(ctx);
     if (!id) return ctx.fail(`Use \`${P}supporter @user\`.`);

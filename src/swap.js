@@ -4,6 +4,7 @@ import {
 } from 'discord.js';
 import { COINS, CONVERT_FEE } from './config.js';
 import { logActivity } from './activity.js';
+import { cleanDirty } from './launder.js';
 import {
   COLORS, makeEmbed, fmtAmount, fmtUsd, coinAmount, coinEmoji, coinEmojiData, coinImage, iconImage, iconEmojiData, parseAmount, scale, safeHandler,
 } from './util.js';
@@ -184,9 +185,10 @@ export async function openSwap(ctx, fromInit, toInit, opts = {}) {
         const out = quote(a);
         store.add(uid, to, out);
         logActivity(store, { type: 'swap', user: uid, from, fromAmt: a, to, toAmt: out, usd: market.usd(from, a) });
+        const cleaned = cleanDirty(store, uid, market.usd(from, a)); // swapping launders dirty money
         const swapped = makeEmbed({
           user, title: 'Swapped', color: COINS[to].color, thumbnail: iconImage('swaparrows') ?? coinImage(to),
-          description: `### ${fmtUsd(market.usd(from, a))}\n${coinAmount(a, from)} ${from} → ${coinAmount(out, to)} ${to}\nFee ${fmtUsd(market.usd(from, a) * CONVERT_FEE)}`,
+          description: `### ${fmtUsd(market.usd(from, a))}\n${coinAmount(a, from)} ${from} → ${coinAmount(out, to)} ${to}\nFee ${fmtUsd(market.usd(from, a) * CONVERT_FEE)}${cleaned > 0 ? `\n🧼 Laundered ${fmtUsd(cleaned)} of dirty money` : ''}`,
         });
         result = makeEmbed({ user, color: COINS[to].color, description: '✅ Swap complete. You can dismiss this message.' });
         collector.stop('done');

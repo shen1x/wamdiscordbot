@@ -10,6 +10,6 @@ export const DOG_MODELS = [
   'Astro Pup', 'Neon Pup', 'Pirate Pup', 'Legion Pup', 'Crypto Pup', 'Cosmic Pup', 'Saber Pup', 'Cyber Pup',
   'Trickster Pup', 'Hacker Pup', 'Pharaoh Pup', 'Reaper Pup', 'Wireframe Pup', 'Hellfire Pup',
 ];
-export const DOG_MIN = 95_000_000, DOG_MAX = 750_000_000;
+export const DOG_MIN = 95, DOG_MAX = 750;
 const SET = new Set(DOG_MODELS);
 export const isDog = (cat) => SET.has(cat?.model ?? cat);

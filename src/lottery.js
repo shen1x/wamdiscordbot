@@ -13,7 +13,7 @@
 //   !lottery draw         draw the winner now
 //   !lottery time 2h      set the time left in this round (1m to 7d)
 //   !lottery length 6h    set how long new rounds last (10m to 7d)
-//   !lottery bonus $50m   the house adds to the pot (up to $1B per round; doesn't change anyone's chance)
+//   !lottery bonus $500   the house adds to the pot (up to $1B per round; doesn't change anyone's chance)
 //   !lottery here         announce the winner in this channel
 
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle } from 'discord.js';
@@ -26,7 +26,7 @@ export const LOTTERY = {
   minBuy: 1_000,          // smallest buy-in
   houseCut: 0,            // share of the pot the bot keeps (0 = winner gets everything; 0.05 = 5%)
   checkMs: 15_000,
-  maxBonus: 1_000_000_000, // most the house can add to one round's pot (!lottery bonus)
+  maxBonus: 1000, // most the house can add to one round's pot (!lottery bonus)
   keepHistory: 20,
 };
 
@@ -150,7 +150,7 @@ function lotteryEmbed(store, user) {
 }
 
 const buyRow = () => new ActionRowBuilder().addComponents(
-  ...[100_000, 1_000_000, 10_000_000].map((usd) => new ButtonBuilder().setCustomId(`lot_buy_${usd}`).setLabel(`Buy ${fmtUsd(usd).replace('.00', '')}`).setStyle(ButtonStyle.Primary)),
+  ...[0.1, 1, 10].map((usd) => new ButtonBuilder().setCustomId(`lot_buy_${usd}`).setLabel(`Buy ${fmtUsd(usd).replace('.00', '')}`).setStyle(ButtonStyle.Primary)),
   new ButtonBuilder().setCustomId('lot_refresh').setEmoji('🔄').setStyle(ButtonStyle.Secondary),
 );
 
@@ -185,14 +185,14 @@ async function panel(ctx, note) {
 
 export const lotteryCommand = {
   name: 'lottery', aliases: ['lotto', 'raffle'], category: 'games',
-  usage: 'lottery [buy <amount>|history]  ·  Event Hosts: lottery draw|time <2h>|length <6h>|bonus <$50m>|here',
+  usage: 'lottery [buy <amount>|history]  ·  Event Hosts: lottery draw|time <2h>|length <6h>|bonus <$500>|here',
   description: 'One winner every 12 hours · put in more for a higher chance',
   details: [
     `\`${P}lottery\` shows the pot, when it's drawn, your chance and the top players.`,
     `\`${P}lottery buy $1m\` puts money in. You can buy in as many times as you like; **your chance is your share of the pot** (put in $1m of a $10m pot = 10%).`,
     `Every **12 hours** one winner is drawn and gets the whole pot. The winner is announced in the channel where the last ticket was bought, and a new round starts right away.`,
     `\`${P}lottery history\` shows the last winners.`,
-    `**Event Hosts** (\`${P}jobs\`) control it: \`draw\` (draw now), \`time 2h\` (time left this round), \`length 6h\` (how long rounds last), \`bonus $50m\` (the house adds to the pot, up to ${fmtUsd(LOTTERY.maxBonus)} per round) and \`here\` (announce the winner in this channel).`,
+    `**Event Hosts** (\`${P}jobs\`) control it: \`draw\` (draw now), \`time 2h\` (time left this round), \`length 6h\` (how long rounds last), \`bonus $500\` (the house adds to the pot, up to ${fmtUsd(LOTTERY.maxBonus)} per round) and \`here\` (announce the winner in this channel).`,
   ].join('\n'),
   async run(ctx) {
     const { store, market, user, args } = ctx;
@@ -231,7 +231,7 @@ export const lotteryCommand = {
       if (sub === 'bonus') {
         const usd = parseMoney(args[1]);
         const room = LOTTERY.maxBonus - (L.bonus ?? 0);
-        if (!usd || usd <= 0) return ctx.fail(`How much should the house add? e.g. \`${P}lottery bonus $50m\` (up to ${fmtUsd(LOTTERY.maxBonus)} per round).`);
+        if (!usd || usd <= 0) return ctx.fail(`How much should the house add? e.g. \`${P}lottery bonus $500\` (up to ${fmtUsd(LOTTERY.maxBonus)} per round).`);
         if (usd > room) return ctx.fail(`The house can add up to ${fmtUsd(LOTTERY.maxBonus)} per round; ${fmtUsd(Math.max(0, room))} is left this round.`);
         L.bonus = (L.bonus ?? 0) + usd; store.dirty = true;
         console.log(`[lottery] ${user.id} added a ${usd} house bonus to round ${L.round}.`);

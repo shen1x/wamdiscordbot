@@ -22,38 +22,38 @@ const M = 1_000_000;
 // `reward` = USDT paid at the end of the season for the rank you finish on. Every reward is more than the
 // least you'd have to gamble in duels to reach that rank (about 1.25x its requirement).
 export const RANKS = [
-  { name: 'Bronze 3', emoji: '🥉', color: 0xcd7f32, won: 0, reward: 25_000 },
-  { name: 'Bronze 2', emoji: '🥉', color: 0xcd7f32, won: 300_000, wagered: 150_000, reward: 400_000 },
-  { name: 'Bronze 1', emoji: '🥉', color: 0xcd7f32, won: 557_000, wagered: 300_000, reward: 750_000 },
-  { name: 'Silver 3', emoji: '🥈', color: 0xc0c7d0, won: 1.1 * M, reward: 1.5 * M },
-  { name: 'Silver 2', emoji: '🥈', color: 0xc0c7d0, won: 3.1 * M, reward: 4 * M },
-  { name: 'Silver 1', emoji: '🥈', color: 0xc0c7d0, won: 5.1 * M, reward: 6.5 * M },
-  { name: 'Gold 3', emoji: '🥇', color: 0xf1c40f, won: 8.6 * M, reward: 11 * M },
-  { name: 'Gold 2', emoji: '🥇', color: 0xf1c40f, won: 12.1 * M, reward: 15.5 * M },
-  { name: 'Gold 1', emoji: '🥇', color: 0xf1c40f, won: 18.1 * M, reward: 23 * M },
-  { name: 'Platinum 3', emoji: '💠', color: 0x5ad1c8, won: 28.1 * M, reward: 35 * M },
-  { name: 'Platinum 2', emoji: '💠', color: 0x5ad1c8, won: 44.1 * M, reward: 55 * M },
-  { name: 'Platinum 1', emoji: '💠', color: 0x5ad1c8, won: 66.1 * M, reward: 82 * M },
-  { name: 'Diamond 3', emoji: '💎', color: 0x3b82f6, won: 90.1 * M, reward: 112 * M },
-  { name: 'Diamond 2', emoji: '💎', color: 0x3b82f6, won: 131 * M, reward: 164 * M },
-  { name: 'Diamond 1', emoji: '💎', color: 0x3b82f6, won: 170 * M, reward: 212 * M },
+  { name: 'Bronze 3', emoji: '🥉', color: 0xcd7f32, won: 0, reward: 1 },
+  { name: 'Bronze 2', emoji: '🥉', color: 0xcd7f32, won: 7, wagered: 4, reward: 10 },
+  { name: 'Bronze 1', emoji: '🥉', color: 0xcd7f32, won: 13, wagered: 7, reward: 18 },
+  { name: 'Silver 3', emoji: '🥈', color: 0xc0c7d0, won: 26, reward: 36 },
+  { name: 'Silver 2', emoji: '🥈', color: 0xc0c7d0, won: 70, reward: 100 },
+  { name: 'Silver 1', emoji: '🥈', color: 0xc0c7d0, won: 120, reward: 160 },
+  { name: 'Gold 3', emoji: '🥇', color: 0xf1c40f, won: 210, reward: 260 },
+  { name: 'Gold 2', emoji: '🥇', color: 0xf1c40f, won: 290, reward: 370 },
+  { name: 'Gold 1', emoji: '🥇', color: 0xf1c40f, won: 430, reward: 550 },
+  { name: 'Platinum 3', emoji: '💠', color: 0x5ad1c8, won: 670, reward: 840 },
+  { name: 'Platinum 2', emoji: '💠', color: 0x5ad1c8, won: 1050, reward: 1300 },
+  { name: 'Platinum 1', emoji: '💠', color: 0x5ad1c8, won: 1600, reward: 1950 },
+  { name: 'Diamond 3', emoji: '💎', color: 0x3b82f6, won: 2150, reward: 2700 },
+  { name: 'Diamond 2', emoji: '💎', color: 0x3b82f6, won: 3150, reward: 3950 },
+  { name: 'Diamond 1', emoji: '💎', color: 0x3b82f6, won: 4100, reward: 5100 },
   // Mythic and above come from TOP_NOW or TOP_NEXT (see below).
 ];
 // The top ranks. TOP_NOW is what this season uses; TOP_NEXT (Mythic 3/2/1, Divine, Infinity, Celestial)
 // switches on by itself when the season ends (store.data.released.ranks), after that season's rewards are paid
 // on the old ranks. The new ranks are announced with the season results.
 const TOP_NOW = [
-  { name: 'Mythic', emoji: '🔮', color: 0xa855f7, won: 255 * M, reward: 320 * M },
-  { name: 'Divine', emoji: '👑', color: 0xfacc15, won: 400 * M, reward: 500 * M },
-  { name: 'Infinity', emoji: '♾️', color: 0xff3d8b, won: 650 * M, reward: 800 * M },
+  { name: 'Mythic', emoji: '🔮', color: 0xa855f7, won: 6100, reward: 7700 },
+  { name: 'Divine', emoji: '👑', color: 0xfacc15, won: 9600, reward: 12000 },
+  { name: 'Infinity', emoji: '♾️', color: 0xff3d8b, won: 16000, reward: 19000 },
 ];
 const TOP_NEXT = [
-  { name: 'Mythic 3', emoji: '🔮', color: 0xf05a28, won: 250 * M, reward: 315 * M },
-  { name: 'Mythic 2', emoji: '🔮', color: 0xf05a28, won: 375 * M, reward: 470 * M },
-  { name: 'Mythic 1', emoji: '🔮', color: 0xf05a28, won: 575 * M, reward: 720 * M },
-  { name: 'Divine', emoji: '👑', color: 0xfacc15, won: 875 * M, reward: 1100 * M },
-  { name: 'Infinity', emoji: '♾️', color: 0xff3d8b, won: 1300 * M, reward: 1625 * M, column: 'Divine' }, // shown under Divine on the ranks chart
-  { name: 'Celestial', emoji: '🌌', color: 0x9b8cff, won: 2000 * M, reward: 2500 * M },
+  { name: 'Mythic 3', emoji: '🔮', color: 0xf05a28, won: 6000, reward: 7550 },
+  { name: 'Mythic 2', emoji: '🔮', color: 0xf05a28, won: 9000, reward: 11000 },
+  { name: 'Mythic 1', emoji: '🔮', color: 0xf05a28, won: 14000, reward: 17000 },
+  { name: 'Divine', emoji: '👑', color: 0xfacc15, won: 21000, reward: 26000 },
+  { name: 'Infinity', emoji: '♾️', color: 0xff3d8b, won: 31000, reward: 39000, column: 'Divine' }, // shown under Divine on the ranks chart
+  { name: 'Celestial', emoji: '🌌', color: 0x9b8cff, won: 48000, reward: 60000 },
 ];
 const BASE = RANKS.slice();
 let topIsNew = null;
@@ -163,7 +163,7 @@ export const SEASON_DAYS = 14;
 /** Season 10 is called "Season X". */
 export const seasonName = (n) => `Season ${n === 10 ? 'X' : n}`;
 const DAY_MS = 24 * 60 * 60 * 1000;
-const short = (usd) => (usd >= 1e6 ? `$${+(usd / 1e6).toFixed(2)}m` : `$${Math.round(usd / 1000)}k`);
+const short = (usd) => (usd >= 1e6 ? `$${+(usd / 1e6).toFixed(2)}m` : usd >= 1e3 ? `$${Math.round(usd / 1000)}k` : `$${+(+usd).toFixed(2)}`);
 
 export function season(store) {
   syncRanks(store);

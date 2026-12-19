@@ -30,7 +30,7 @@ export const OLD_RIBIT_MODELS = [
   'Glowtoad', 'Ice Pond', 'Lava Hop', 'Neon Croak', 'Toxic Dart', 'Starry', 'Royal Toad', 'Croaker', 'Rainbow Leap', 'Galaxy Hop',
   'Crystal Croak', 'Inferno Toad', 'Aurora Hop', 'Holo Hop', 'Midas', 'Thunderfrog', 'Nebula Leap', 'Frog Prince', 'Cosmic Croak', 'Celestial Ribit',
 ];
-export const RIBIT_MIN = 95_000_000, RIBIT_MAX = 750_000_000;
+export const RIBIT_MIN = 95, RIBIT_MAX = 750;
 // Mythic Ribits (added Dec 11): 15 one-of-one frogs, ranked least → most cool, priced $1B → $5B like the Mythic
 // cats, with the grey backdrop and the glowing mythic frame. Numbered #R15 (least cool) to #R1 (coolest).
 export const MYTHIC_RIBITS = [

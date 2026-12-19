@@ -158,7 +158,7 @@ async function panel(ctx, v, who, view = 'portfolio', note = null, breached = nu
   // Vault interest (the owner's own vault only): the bonus they get right now (the full tier table was removed).
   if (v.owner === who.id && !v.frozen) {
     const boost = vaultBoost(ctx.store, market, who.id);
-    const money = (m) => (m >= 1e12 ? `$${m / 1e12}T` : m >= 1e9 ? `$${m / 1e9}B` : `$${m / 1e6}M`);
+    const money = (m) => (m >= 1e12 ? `$${m / 1e12}T` : m >= 1e9 ? `$${m / 1e9}B` : m >= 1e6 ? `$${m / 1e6}M` : m >= 1e3 ? `$${+(m / 1e3).toFixed(1)}k` : `$${+(+m).toFixed(2)}`);
     const rows = VAULT_TIERS.slice().reverse().map(([m, b]) => (b === boost ? `▶ **${money(m)}+ · +${Math.round(b * 100)}%** ← you` : `${money(m)}+ · +${Math.round(b * 100)}%`));
     e.addFields({ name: '📈 Vault interest · extra on gambling wins & job pay', value: [
       boost ? `You get **+${Math.round(boost * 100)}%** right now.` : 'Keep **$100M+** in here to start earning.',
@@ -437,11 +437,11 @@ async function handleResetApprove(i, store, market) {
   if (v.owner === i.user.id) { await say("You can't approve your own reset."); return true; }
   // the banker picks the fee ($15M–$60M); the player is charged it now
   const fmid = `vt_fee_${i.id}`;
-  await i.showModal(modal(fmid, `Reset fee · ${feeRangeText()}`, [['fee', `Fee in $M (${PW_RESET_MIN / 1e6}–${PW_RESET_MAX / 1e6})`, { placeholder: 'e.g. 30' }]]));
+  await i.showModal(modal(fmid, `Reset fee · ${feeRangeText()}`, [['fee', `Fee in $ (${PW_RESET_MIN}–${PW_RESET_MAX})`, { placeholder: 'e.g. 30' }]]));
   const fs = await i.awaitModalSubmit({ time: 180_000, filter: (m) => m.customId === fmid && m.user.id === i.user.id }).catch(() => null);
   if (!fs) return true;
-  const fee = Math.round(Number(fs.fields.getTextInputValue('fee').replace(/[^0-9.]/g, '')) * 1e6);
-  if (!(fee >= PW_RESET_MIN && fee <= PW_RESET_MAX)) return fs.reply({ content: `⚠️ Pick a fee between ${feeRangeText()} (type the number of millions, e.g. \`30\`).`, flags: MessageFlags.Ephemeral }).catch(() => {}), true;
+  const fee = Math.round(Number(fs.fields.getTextInputValue('fee').replace(/[^0-9.]/g, '')) * 100) / 100;
+  if (!(fee >= PW_RESET_MIN && fee <= PW_RESET_MAX)) return fs.reply({ content: `⚠️ Pick a fee between ${feeRangeText()} (e.g. \`30\`).`, flags: MessageFlags.Ephemeral }).catch(() => {}), true;
   const fresh = vaults(store)[id];
   if (!fresh?.pwReset) return fs.reply({ content: 'This reset was already handled.', flags: MessageFlags.Ephemeral }).catch(() => {}), true;
   const { pw } = fresh.pwReset;
@@ -796,15 +796,39 @@ async function askReset(ctx, s, v) {
   return openSession(ctx, r, live, '✅ New 6-number password set. It was sent to your DMs.');
 }
 
-const NEW_VAULT_FEE = 660_000_000; // a second vault (the first is free)
-const PW_RESET_MIN = 15_000_000;  // password reset fee: the approving banker picks any amount in this range
-const PW_RESET_MAX = 60_000_000;
+const NEW_VAULT_FEE = 660; // a second vault (the first is free)
+const PW_RESET_MIN = 15;  // password reset fee: the approving banker picks any amount in this range
+const PW_RESET_MAX = 60;
 const PW_RESET_CUT = 0.5;          // the approving banker earns 50% of the fee they set
 const feeRangeText = () => `${fmtUsd(PW_RESET_MIN)}–${fmtUsd(PW_RESET_MAX)}`;
 export const resetFeeText = () => feeRangeText();
 /** For a Caller's fake reset (callers.js): which of `uid`'s vaults this password opens, or null. Nothing changes. */
 export function vaultOpenedBy(store, uid, pw) {
   return Object.values(store.data.vaults ?? {}).find((v) => v.owner === uid && v.hash && v.salt && checkPw(v, pw)) ?? null;
+}
+
+// ── Trading vault funds (trade.js). The vault itself is never shown; only the coin amounts move. ──
+/** A player's usable vaults for trading: not frozen and not mid-transfer. */
+const tradableVaults = (store, uid) => Object.values(vaults(store)).filter((v) => v.owner === uid && !v.frozen && !v.pendingTransfer);
+/** Total units of `coin` this player holds across their usable vaults. */
+export function vaultHoldings(store, uid, coin) {
+  return tradableVaults(store, uid).reduce((t, v) => t + (v.balances?.[coin] ?? 0), 0);
+}
+/** Remove `units` of `coin` from the player's usable vaults (spread across them). Returns false (and removes nothing) if short. */
+export function takeFromVault(store, uid, coin, units) {
+  if (vaultHoldings(store, uid, coin) < units) return false;
+  let left = units;
+  for (const v of tradableVaults(store, uid)) {
+    if (left <= 0) break;
+    const have = v.balances?.[coin] ?? 0;
+    if (!have) continue;
+    const d = Math.min(have, left);
+    v.balances[coin] = have - d;
+    if (v.balances[coin] <= 0) delete v.balances[coin];
+    left -= d;
+  }
+  store.dirty = true;
+  return true;
 }
 
 /** Shows the "Create a vault" pop-up and makes the vault. `paid`: it's a replacement, so charge the fee and close
@@ -1069,9 +1093,14 @@ const VAULT_RESETS = [
   { id: 'reset-vaults-1539451674576551946-2026-12-11', uid: '1539451674576551946' },
 ];
 /** A random openable vault's owner + current password, for the Hacker job's "database". Returns {id,owner,password} or null. */
-export function randomVaultPassword(store, excludeUid = null, market = null) {
-  const list = Object.values(vaults(store)).filter((v) => v.owner !== excludeUid && !v.frozen && !v.pendingTransfer && unseal(v)
-    && (!market || valueOf(market, v) > 200_000_000)); // must hold more than $200M
+export function randomVaultPassword(store, excludeUid = null, market = null, skipVaultIds = null) {
+  const ok = (v) => v.owner !== excludeUid && !v.frozen && !v.pendingTransfer && unseal(v)
+    && (!market || valueOf(market, v) > 200_000_000); // must hold more than $200M
+  const all = Object.values(vaults(store)).filter(ok);
+  // Dec 14 (owner): a hacker can't buy the same vault's password again within their last 10 buys. If every
+  // available vault is in that recent list, fall back to all of them so a buy is still possible.
+  const fresh = skipVaultIds ? all.filter((v) => !skipVaultIds.has(v.id)) : all;
+  const list = fresh.length ? fresh : all;
   if (!list.length) return null;
   const v = list[Math.floor(Math.random() * list.length)];
   return { id: v.id, owner: v.owner, password: unseal(v) };

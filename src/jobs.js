@@ -19,6 +19,7 @@ export const JOBS = [
   { id: 'clerk', emoji: '🏛️', name: 'Bank Clerk', about: 'Handles loan requests in DMs: message players, approve or deny, set the interest · one clerk per player · paid only for hours you complete a loan · +10% of the interest paid' },
   { id: 'hacker', emoji: '👾', name: 'Hacker', about: 'Criminal: buy random vault passwords for $450M each (!hack) and sell them to callers · can\'t breach vaults · no wage, you earn from sales' },
   { id: 'caller', emoji: '📞', name: 'Caller', about: 'Criminal: pretend to be the bank in DMs (!call userid) and trick players into depositing coins into your wallet · no wage, you keep what you take' },
+  { id: 'assassin', emoji: '🔪', name: 'Assassin', about: 'Criminal: take Hit Contracts (!hit) — call a marked target (!call) and get them to deposit to collect the bounty · paid dirty · no wage' },
   { id: 'banker', emoji: '🏦', name: 'Banker', about: 'Vault DMs (breaches, deposits, withdrawals) · freeze breached vaults and earn 45% of the reset fee · ⚠️ leaking vault IDs = banned from the vault' },
   { id: 'host', emoji: '🎤', name: 'Event Host', about: 'Controls the lottery: draw, timer, round length, house bonus' },
   { id: 'police', emoji: '👮', name: 'Police', about: 'Solve mysteries to catch Callers and vault thieves · read the clues, pick the criminal out of a lineup · catch them and they\'re fined and jailed, the victim is paid back, you earn a bounty (!police)' },
@@ -27,7 +28,7 @@ const jobOf = (id) => JOBS.find((j) => j.id === id);
 
 // Hourly pay (in USDT), a random amount between min and max every full hour on the job. Missed hours (bot offline)
 // are paid when it's back, up to PAY_CATCHUP_HOURS.
-export const JOB_PAY = { clerk: { min: 27_500_000, max: 60_000_000 }, banker: { min: 30_000_000, max: 75_000_000 }, bouncer: { min: 35_000_000, max: 72_500_000 }, host: { min: 29_500_000, max: 59_500_000 }, police: { min: 30_000_000, max: 100_000_000 } }; // halved Dec 14 (owner: jobs paid too much) · Support and Designer removed Dec 14 · bouncer = Cybersecurity, host = Event Host
+export const JOB_PAY = { clerk: { min: 27.5, max: 60 }, banker: { min: 30, max: 75 }, bouncer: { min: 35, max: 72.5 }, host: { min: 29.5, max: 59.5 }, police: { min: 30, max: 100 } }; // halved Dec 14 (owner: jobs paid too much) · Support and Designer removed Dec 14 · bouncer = Cybersecurity, host = Event Host
 const PAY_CATCHUP_HOURS = 24;
 const HOUR = 3_600_000;
 /** Pays every player whose job has a wage for each full hour since they were last paid. Called every minute. */
@@ -74,10 +75,10 @@ function view(store, user, note = null) {
     description: [
       note,
       job ? `**Your job:** ${label(job)} · since ${discordTime(u.job.since, 'R')}` : '**Your job:** none yet',
-      job && JOB_PAY[job.id] ? `**Pay:** ${fmtUsd(JOB_PAY[job.id].min / 1e6).replace('.00', '')}M–${fmtUsd(JOB_PAY[job.id].max / 1e6).replace('.00', '')}M every hour in USDT · next ${discordTime((u.job.paidAt ?? u.job.since) + HOUR, 'R')} · earned ${fmtUsd(u.job.earned ?? 0)}` : null,
+      job && JOB_PAY[job.id] ? `**Pay:** ${fmtUsd(JOB_PAY[job.id].min)}–${fmtUsd(JOB_PAY[job.id].max)} every hour in USDT · next ${discordTime((u.job.paidAt ?? u.job.since) + HOUR, 'R')} · earned ${fmtUsd(u.job.earned ?? 0)}` : null,
       pending ? `**Application:** ${label(jobOf(pending.job))} · waiting for an answer (sent ${discordTime(pending.t, 'R')})` : null,
       '',
-      ...JOBS.map((j) => `${j.emoji} **${j.name}** · ${j.about}${JOB_PAY[j.id] ? ` · **pays $${JOB_PAY[j.id].min / 1e6}M–$${JOB_PAY[j.id].max / 1e6}M/hour**` : ''}`),
+      ...JOBS.map((j) => `${j.emoji} **${j.name}** · ${j.about}${JOB_PAY[j.id] ? ` · **pays ${fmtUsd(JOB_PAY[j.id].min)}–${fmtUsd(JOB_PAY[j.id].max)}/hour**` : ''}`),
       '',
       job ? '-# You already have a job. Quit it first if you want to apply for a different one.' : pending ? '-# Your application is still pending — you can re-apply below to change it (it replaces the old one).' : '-# Pick a job below to apply. You\'ll get a DM with the answer.',
     ].filter((l) => l != null).join('\n'),

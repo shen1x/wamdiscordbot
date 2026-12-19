@@ -40,8 +40,8 @@ import { JOB_BOSS } from './jobs.js';
 import { phoneFor } from './phones.js';
 
 export const LOAN = {
-  min: 1_000_000,
-  max: 700_000_000,      // biggest loan a player can ask for / a clerk can give
+  min: 1,
+  max: 700,      // biggest loan a player can ask for / a clerk can give
   maxDays: 3,            // loans last 1 to 3 days
   maxRate: 200,          // interest % a clerk can charge
   CLERK_CUT: 0.10,       // the clerk earns 10% of the interest when it's paid
@@ -403,7 +403,7 @@ export async function handleLoanButton(i, store, market) {
     const open = openLoanOf(store, who.id);
     if (open) return answer(i, `⚠️ You already have loan **${open.id}** open. One at a time.`), true;
     const sub = await ask(i, 'Request a loan', [
-      ['amount', `How much? (${fmtUsd(LOAN.min / 1e6).replace('.00', '')}M – ${fmtUsd(LOAN.max / 1e9).replace('.00', '')}B)`, { placeholder: 'e.g. 500m', max: 20 }],
+      ['amount', `How much? (${fmtUsd(LOAN.min)} – ${fmtUsd(LOAN.max)})`, { placeholder: 'e.g. 500', max: 20 }],
       ['days', `Days to pay it back (1–${LOAN.maxDays})`, { placeholder: 'e.g. 2', max: 1 }],
       ['why', 'Why do you need it?', { long: true, max: 800, placeholder: 'Tell the Bank Clerks what it is for and how you will pay it back.' }],
     ]);

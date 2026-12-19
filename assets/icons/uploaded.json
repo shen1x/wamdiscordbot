@@ -49,5 +49,13 @@
   "icon_stock_rbt": "ce5cb7c56ac90be57db73ce039f862a5dd1b0fce",
   "icon_stock_vlt": "8910eb3dbf737565e72201da1b03cb2a4b3fde84",
   "icon_stock_voice": "c9fd6a1721710e83170c28bee9331955795e16e5",
-  "icon_stock_wam": "4d97860bc0bfa07b66c60194869c5f98695f7773"
+  "icon_stock_wam": "4d97860bc0bfa07b66c60194869c5f98695f7773",
+  "icon_supporter": "2abd634efeacd1ab285a5e897622fafafcd00297",
+  "icon_streak": "f4a3c046599d484f00b335cefb2c02138cfa2d96",
+  "icon_streak_blue": "1a863d76fcaeb74ad3df1a8faccd4b916bc14f99",
+  "icon_streak_grey": "d748502139d64cd98a8045e279426dec5dd581e7",
+  "icon_streak_purple": "5d22e90d79e83894637203985686a11d2cfc1b28",
+  "icon_streak_red": "9e5f7ad536ef79bef1dfe88c2695640ce182be5e",
+  "icon_streak_yellow": "76623c0ebf40ec9c45a0718878367fa3260d1273",
+  "icon_bughunter": "9333c1fb0b0f670b17e06aacdadfd0c6d515e07c"
 }

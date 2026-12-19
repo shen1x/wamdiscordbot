@@ -1,7 +1,7 @@
 import { ActionRowBuilder, AttachmentBuilder, ButtonBuilder, ButtonStyle, MessageFlags } from 'discord.js';
 import { renderNet } from './netchart.js';
 import { sendGambleNotice } from './notice.js';
-import { COLORS, makeEmbed, fmtUsd, coinEmoji, discordTime, safeHandler } from './util.js';
+import { COLORS, makeEmbed, fmtUsd, coinEmoji, discordTime, safeHandler, setStreakLookup } from './util.js';
 import { releaseBet, usesOwnProtection } from './inplay.js';
 import { recordRanked } from './ranked.js';
 import { freeGame, settleFree } from './freeplay.js';
@@ -142,6 +142,9 @@ function settleWholeWallet(ctx, game, coin, bet, payout) {
   }
 }
 
+/** Call once at startup: lets every card show the 🔥 win streak after a player's name. */
+export function initStreaks(store) { setStreakLookup((id) => store.peek(id)?.winStreak ?? 0); }
+
 export function recordBet(ctx, game, coin, bet, payout) {
   const { store, market, user } = ctx;
   sendGambleNotice(store, user); // one-time "new buffed updates" DM on their first gamble
@@ -166,6 +169,9 @@ export function recordBet(ctx, game, coin, bet, payout) {
     if (extra > 0) { store.add(user.id, coin, extra); payout += extra; ctx.vaultBonus = (ctx.vaultBonus ?? 0) + market.usd(coin, extra); }
   }
   const u = store.user(user.id);
+  // 🔥 Win streak badge (Dec 14): every win adds 1 (x1, x2, ...), a loss takes it away, a push changes nothing.
+  if (payout > bet) u.winStreak = (u.winStreak ?? 0) + 1;
+  else if (payout < bet) delete u.winStreak;
   lifetime(u); // make sure totals exist (backfilled) before adding this bet
   dailyOf(u);
   const h = (u.history ??= []);
